@@ -3240,11 +3240,6 @@ func _process(delta: float) -> void:
 		if intro_t >= 2.3:
 			intro_done = true
 			home_enter_t = 0.0
-			# 与正式版一致：启动动画播完单次请求双向横屏，系统选边后自由翻
-			if Engine.has_singleton("Orientation"):
-				var o: Object = Engine.get_singleton("Orientation")
-				if o.has_method("request_landscape"):
-					o.request_landscape()
 	elif home_enter_t < 1.0:
 		home_enter_t = minf(1.0, home_enter_t + delta / 0.45)
 	# 首页元素顺滑入场：静态层淡入上浮（入场动画淡出时同步显现）

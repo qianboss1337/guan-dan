@@ -265,18 +265,13 @@ func run() -> void:
 	m._activate("home")
 	check("回首页", m.state == "home")
 
-	# 方向正式版代码搬入插件：动态 mask swizzle 根控制器，动画期竖屏+横屏，结束锁双向横屏
-	var mm := FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_ios.mm")
-	check("方向sensor全向", ProjectSettings.get_setting("display/window/handheld/orientation") == "sensor")
-	check("方向插件启用", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=true")
-		and FileAccess.get_file_as_string("res://export_presets.cfg").contains("UIInterfaceOrientationPortrait"))
-	check("正式版mask搬入插件", mm.contains("method_setImplementation")
-		and mm.contains("supportedInterfaceOrientations")
-		and mm.contains("UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscape")
-		and mm.contains("g_orientation_lock = UIInterfaceOrientationMaskLandscape")
-		and mm.contains("requestGeometryUpdateWithPreferences")
-		and not mm.contains("MaskLandscapeRight")
-		and FileAccess.get_file_as_string("res://scripts/main.gd").contains("o.request_landscape()"))
+	# 方向固定左横屏（已验证不双翻）
+	check("方向固定左横屏", ProjectSettings.get_setting("display/window/handheld/orientation") == "reverse_landscape")
+	check("方向插件禁用", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=false")
+		and not FileAccess.get_file_as_string("res://export_presets.cfg").contains("UIInterfaceOrientationPortrait")
+		and not FileAccess.get_file_as_string("res://export_presets.cfg").contains("UIInterfaceOrientationLandscapeLeft"))
+	check("无方向二次处理", not FileAccess.get_file_as_string("res://scripts/main.gd").contains("request_landscape")
+		and not FileAccess.get_file_as_string("res://scripts/main.gd").contains("screen_set_orientation"))
 
 	print("SELFTEST_DONE total=", total, " fails=", fails)
 	quit(1 if fails > 0 else 0)
