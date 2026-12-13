@@ -280,6 +280,7 @@ func run() -> void:
 	for i in 8:
 		m._orient_tick(0.05, Vector3(0, -9.8, 0)) # 持续右姿态主动翻右
 	check("持续右姿态解锁一次", m.orient_state == "unlocked")
+	check("解锁后0.6秒静默期", m.orient_unlock_quiet_t > 0.3)
 	for i in 60:
 		m._orient_tick(0.05, Vector3(0, 9.8, 0)) # 界面已翻岛右，右姿态g.y转正
 	check("解锁后保持自由态", m.orient_state == "unlocked")

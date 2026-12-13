@@ -89,6 +89,7 @@ var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
 var orient_state := "locked"
 var orient_intent_t := 0.0 # 主动翻右意图持续计时（防误判）
 var orient_lock_poll := 0.0 # 锁定期间周期重申间隔计时
+var orient_unlock_quiet_t := 0.0 # 解锁后静默期：0.6s 内不再任何方向调用，防旧请求竞态双翻
 var W := 1912.0 # 物理像素
 var H := 880.0
 var s := 2.0 # px per pt
@@ -307,7 +308,7 @@ func _force_left_landscape() -> void:
 	# SCREEN_SENSOR_LANDSCAPE -> MaskLandscape（双向，系统按传感器选边）。
 	# 工程方向设 sensor，运行时 screen_set_orientation 才生效。
 	# 锁定一直保持，用户不主动翻右永不解锁（见 _orient_tick）。
-	if OS.has_feature("web"):
+	if OS.has_feature("web") or orient_unlock_quiet_t > 0.0:
 		return
 	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_REVERSE_LANDSCAPE)
 	if Engine.has_singleton("Orientation"):
@@ -327,6 +328,7 @@ func _release_orientation() -> void:
 		if o.has_method("unlock_orientation"):
 			o.unlock_orientation()
 	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
+	orient_unlock_quiet_t = 0.6 # 解锁后 0.6s 静默，不再任何方向调用
 
 
 static func _orient_posture(g: Vector3, interface_right: bool) -> String:
@@ -353,6 +355,8 @@ static func _orient_posture(g: Vector3, interface_right: bool) -> String:
 func _orient_tick(delta: float, g: Vector3) -> void:
 	# locked：周期重申锁左；仅持续右姿态 0.35s（主动翻右）才解锁一次。
 	# unlocked：永久 sensor 自由翻转，不做任何事、绝不重锁。
+	if orient_unlock_quiet_t > 0.0:
+		orient_unlock_quiet_t = maxf(0.0, orient_unlock_quiet_t - delta)
 	if orient_state != "locked":
 		return
 	orient_lock_poll -= delta
