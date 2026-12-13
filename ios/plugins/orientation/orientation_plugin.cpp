@@ -41,9 +41,8 @@ static OrientationPlugin *orientation_singleton = nullptr;
 void init_orientation() {
 	orientation_singleton = memnew(OrientationPlugin);
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Orientation", OrientationPlugin::get_singleton()));
-	// 插件初始化即锁定左横屏（周期请求），不等 GDScript _ready；
-	// GDScript 用户持续右姿态确认后调 unlock_orientation 放开
-	orientation_lock_landscape_right();
+	// 插件初始化单次请求初始左横屏，之后自由翻转交给系统
+	orientation_force_landscape_right();
 }
 
 void deinit_orientation() {

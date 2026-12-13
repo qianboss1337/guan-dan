@@ -83,7 +83,7 @@ var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
 var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
 var intro_done := false
 var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
-# 方向：工程设置 reverse_landscape 固定左横屏，无二次处理（状态机/插件请求已删，防双翻）。
+# 方向：sensor_landscape 双向自由翻，插件启动单次请求初始左，无二次处理。
 var W := 1912.0 # 物理像素
 var H := 880.0
 var s := 2.0 # px per pt
@@ -130,9 +130,10 @@ var sel_lift: Array = []
 
 # 首页漂浮牌
 var float_cards: Array = []
-var gyro_base := Vector3.ZERO # 陀螺仪相对校准零点（进首页时姿态）
-var gyro_calibrated := false
-var gyro_was_home := false
+var gyro_smooth := Vector3.ZERO # 重力低通滤波（正式版 a=0.18@30Hz）
+var gyro_has_sample := false
+var gyro_tilt_rate := 0.0 # 倾斜角速度（正式版 rotationRate 合成，平滑0.30）
+var gyro_base_home := Vector3.ZERO # 进首页正持基线
 var drag_card := -1
 var drag_offset := Vector2.ZERO
 var drag_vel := Vector2.ZERO
@@ -619,20 +620,6 @@ func _init_hand() -> void:
 	counts = [27, 27, 27, 27]
 
 
-func _random_wander() -> Vector2:
-	# 漂浮牌漫游目标：全屏随机，但不落在人物脸和右半屏按钮区，
-	# 保证长期飘动覆盖左右全屏、不聚在一边
-	for i in 24:
-		var p := Vector2(rng.randf_range(0.05, 0.97),
-			rng.randf_range(0.10, 0.90))
-		if p.x > 0.10 and p.x < 0.32 and p.y < 0.48:
-			continue # 人物脸
-		if p.x > 0.54 and p.x < 0.93 and p.y > 0.24 and p.y < 0.93:
-			continue # 标题/模式卡/联机/规则设置按钮区
-		return p
-	return Vector2(0.47, 0.55)
-
-
 func _init_float_cards() -> void:
 	# 漂浮牌初始全屏分散：左 5 右 4，避开人物脸（左上）与按钮文字区；
 	# 之后按各自漫游目标全屏飘，不聚左
@@ -659,8 +646,6 @@ func _init_float_cards() -> void:
 			"rot": deg_to_rad(float(sp[4])),
 			"vr": deg_to_rad(rng.randf_range(-9.0, 9.0)),
 			"placed": false,
-			"wander": _random_wander(),
-			"wander_t": rng.randf_range(6.0, 12.0),
 		})
 
 
@@ -2669,7 +2654,7 @@ func _spawn_particles(pos: Vector2, n: int) -> void:
 	# HomeView.spawnParticles：每次3颗、半径1.8-4.2、寿命0.65-1.1
 	for i in n:
 		particles.append({
-			"pos": pos + Vector2(rng.randf_range(-23, 23), rng.randf_range(-23, 23)),
+			"pos": pos + Vector2(rng.randf_range(-0.36, 0.36), rng.randf_range(-0.36, 0.36)) * _float_card_w(),
 			"vel": Vector2(rng.randf_range(-14, 14), rng.randf_range(-26, 2)),
 			"life": 0.0, "max": rng.randf_range(0.65, 1.1),
 			"r": rng.randf_range(1.8, 4.2), "kind": "gold",
@@ -3442,34 +3427,47 @@ func _dyn_active() -> bool:
 	return true # 牌桌：倒计时/首出脉冲/思考点/状态栏在动态层
 
 
-func _gyro_drift() -> Vector2:
-	# 倾斜手机漂浮牌跟着晃：相对校准（进首页姿态为零点），
-	# 避免绝对重力把牌压墙（安卓版踩过）。无传感器（网页/桌面）静默零漂移。
+func _screen_gravity(delta: float) -> Vector2:
+	# 正式版 GravitySensor 原理：deviceMotion gravity 低通滤波，
+	# 映射界面坐标减正持基线、死区0.03、平放缩放；Godot get_gravity
+	# 已按界面调整，相对进首页姿态取倾斜分量（方向映射实测正确），
+	# 量级归一到正式版 0...1。无传感器静默零。
 	if OS.has_feature("web"):
 		return Vector2.ZERO
 	var g := Input.get_gravity()
 	if g.length() < 1.0:
+		gyro_tilt_rate = 0.0
 		return Vector2.ZERO
-	if not gyro_calibrated:
-		gyro_base = g
-		gyro_calibrated = true
-		return Vector2.ZERO
-	var d := g - gyro_base
-	# 横屏映射：倾斜量转屏幕漂移力。Hayden 要求速度加快、响应更快：
-	# 增益 14->42（3 倍）、封顶 90->260，轻倾就有明显漂移
-	var f := Vector2(d.y, d.x) * 42.0
-	if f.length() > 260.0:
-		f = f.normalized() * 260.0
-	return f
+	var a := 1.0 - pow(0.82, delta * 30.0) # 正式版每采样 a=0.18@30Hz
+	if gyro_has_sample:
+		gyro_smooth += (g - gyro_smooth) * a
+	else:
+		gyro_smooth = g
+		gyro_has_sample = true
+		gyro_base_home = g
+	var d := gyro_smooth - gyro_base_home
+	var t := Vector2(d.y, d.x) / 9.8
+	if absf(t.x) < 0.03: t.x = 0.0
+	if absf(t.y) < 0.03: t.y = 0.0
+	var gz := clampf(absf(gyro_smooth.z) / 9.8, 0.0, 1.0)
+	if gz > 0.85:
+		t = Vector2.ZERO
+	else:
+		t *= maxf(0.0, 1.0 - gz)
+	# 倾斜角速度：陀螺仪角速度合成，平滑0.30，<0.02归零（正式版）
+	var r := Input.get_gyroscope()
+	var rate := Vector2(r.x, r.y).length()
+	gyro_tilt_rate += (rate - gyro_tilt_rate) * 0.30
+	if gyro_tilt_rate < 0.02: gyro_tilt_rate = 0.0
+	return t
 
 
 func _step_float_cards(delta: float) -> void:
-	# 进首页重新校准零点
 	var in_home := state == "home" and intro_done
-	if in_home and not gyro_was_home:
-		gyro_calibrated = false
-	gyro_was_home = in_home
-	var drift := _gyro_drift() if in_home else Vector2.ZERO
+	var sg := _screen_gravity(delta) if in_home else Vector2.ZERO
+	var g_mag := sg.length()
+	var zone := Rect2(safe_m + _safe_w() * 0.20, _safe_h() * 0.24, _safe_w() * 0.60, _safe_h() * 0.56) # 正式版中央区
+	var zone_c := zone.get_center()
 	# HomeView.step 物理：随机转向、目标速度、中央排斥、牌间分离、边界柔和转向
 	var cw := _float_card_w()
 	var margin := cw * 0.72
@@ -3484,28 +3482,28 @@ func _step_float_cards(delta: float) -> void:
 			continue
 		var pos: Vector2 = c["pos"]
 		var vel: Vector2 = c["vel"]
-		vel += drift * delta
-		# 漫游目标弱转向：每张牌朝全屏随机目标飘，到达/超时换目标，
-		# 避免随机游走长期聚在一边；拖动松手后继续按目标飘
-		c["wander_t"] = float(c.get("wander_t", 0.0)) - delta
-		var wt: Vector2 = c.get("wander", Vector2(0.47, 0.55))
-		var wpos := Vector2(safe_m + wt.x * _safe_w(), wt.y * _safe_h())
-		var wdist := pos.distance_to(wpos)
-		if wdist < 70.0 or float(c["wander_t"]) <= 0.0:
-			c["wander"] = _random_wander()
-			c["wander_t"] = rng.randf_range(6.0, 12.0)
-		elif wdist > 1.0:
-			vel += (wpos - pos) / wdist * 26.0 * delta
 		vel = vel.rotated(rng.randf_range(-1, 1) * 1.9 * delta)
 		if rng.randf() < delta * 0.22:
 			c["target"] = rng.randf_range(30, 52)
-		var speed := vel.length()
-		if speed > 0.01:
-			# 陀螺仪倾斜时目标速度同步抬高，不然速度归一化会把漂移压回去，
-			# 倾斜越明显牌飘得越快（最高约 +140），松平后回落常规速度
-			var eff_target := float(c["target"]) + drift.length() * 0.55
-			var ns := speed + (eff_target - speed) * minf(1.0, delta * 2.2)
-			vel = vel / speed * ns
+		if g_mag > 0.04:
+			# 正式版：accel=170+460|g|+300*倾斜角速度，阻尼exp(-0.55dt)，
+			# 速度上限330+130*角速度封顶580
+			var rate_boost := minf(gyro_tilt_rate, 2.2)
+			vel += sg * (170.0 + 460.0 * g_mag + rate_boost * 300.0) * delta
+			vel *= exp(-0.55 * delta)
+			var max_sp := minf(330.0 + rate_boost * 130.0, 580.0)
+			if vel.length() > max_sp:
+				vel = vel.normalized() * max_sp
+			c["vr"] = float(c["vr"]) + deg_to_rad(sg.x * 14.0 * delta)
+		else:
+			var speed := vel.length()
+			if speed > 0.01:
+				var ns := speed + (float(c["target"]) - speed) * minf(1.0, delta * 0.8)
+				vel = vel / speed * ns
+		# 正式版中央区柔和排斥95
+		if zone.has_point(pos):
+			var away := pos - zone_c
+			vel += away.normalized() * 95.0 * delta if away.length() > 1.0 else Vector2.ZERO
 		var desired := cw * 2.0
 		for j in float_cards.size():
 			if j == i:
@@ -4945,6 +4943,7 @@ func _draw_overlay() -> void:
 			var prog := life / max_life
 			var a := (1.0 - prog) * (1.0 - prog)
 			var rr: float = p["r"] * (1.0 - prog * 0.55)
+			pos.y += 18.0 * life * life # 正式版粒子下落
 			cv.draw_circle(pos * s, rr * 2.4 * s,
 				Color(GOLD.r, GOLD.g, GOLD.b, a * 0.30))
 			cv.draw_circle(pos * s, rr * s,

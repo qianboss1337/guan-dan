@@ -265,8 +265,8 @@ func run() -> void:
 	m._activate("home")
 	check("回首页", m.state == "home")
 
-	# 方向固定左横屏：工程设置 reverse_landscape，无二次处理
-	check("固定左横屏reverse_landscape", ProjectSettings.get_setting("display/window/handheld/orientation") == "reverse_landscape")
+	# 方向自由翻：sensor_landscape 双向，插件单次请求初始左
+	check("自由翻sensor_landscape", ProjectSettings.get_setting("display/window/handheld/orientation") == "sensor_landscape")
 
 	print("SELFTEST_DONE total=", total, " fails=", fails)
 	quit(1 if fails > 0 else 0)
