@@ -265,13 +265,18 @@ func run() -> void:
 	m._activate("home")
 	check("回首页", m.state == "home")
 
-	# 方向与正式版一致：sensor_landscape 双向，插件启用，动画结束单次请求双向横屏
-	check("自由翻sensor_landscape", ProjectSettings.get_setting("display/window/handheld/orientation") == "sensor_landscape")
-	check("方向插件启用", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=true"))
-	check("动画结束请求双向横屏", FileAccess.get_file_as_string("res://scripts/main.gd").contains("o.request_landscape()")
-		and FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_ios.mm").contains("UIInterfaceOrientationMaskLandscape]")
-		and not FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_ios.mm").contains("MaskLandscapeRight")
-		and FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_plugin.cpp").contains("初始化不干预方向"))
+	# 方向正式版代码搬入插件：动态 mask swizzle 根控制器，动画期竖屏+横屏，结束锁双向横屏
+	var mm := FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_ios.mm")
+	check("方向sensor全向", ProjectSettings.get_setting("display/window/handheld/orientation") == "sensor")
+	check("方向插件启用", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=true")
+		and FileAccess.get_file_as_string("res://export_presets.cfg").contains("UIInterfaceOrientationPortrait"))
+	check("正式版mask搬入插件", mm.contains("method_setImplementation")
+		and mm.contains("supportedInterfaceOrientations")
+		and mm.contains("UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscape")
+		and mm.contains("g_orientation_lock = UIInterfaceOrientationMaskLandscape")
+		and mm.contains("requestGeometryUpdateWithPreferences")
+		and not mm.contains("MaskLandscapeRight")
+		and FileAccess.get_file_as_string("res://scripts/main.gd").contains("o.request_landscape()"))
 
 	print("SELFTEST_DONE total=", total, " fails=", fails)
 	quit(1 if fails > 0 else 0)

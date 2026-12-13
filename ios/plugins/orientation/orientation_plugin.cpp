@@ -46,7 +46,8 @@ static OrientationPlugin *orientation_singleton = nullptr;
 void init_orientation() {
 	orientation_singleton = memnew(OrientationPlugin);
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Orientation", OrientationPlugin::get_singleton()));
-	// 与正式版一致：初始化不干预方向，启动动画结束由 GDScript 单次请求双向横屏
+	// 正式版搬入：初始化给 Godot 根控制器 swizzle 动态 mask（动画期竖屏+横屏），动画结束 GDScript 调 request_landscape 锁双向横屏
+	orientation_install();
 }
 
 void deinit_orientation() {
