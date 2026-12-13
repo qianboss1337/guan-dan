@@ -1,6 +1,6 @@
 extends Control
-## 一起来掼蛋 V1.1.1（加入了2套局内按钮风格）
-const APP_VERSION := "V1.1.1"
+## 一起来掼蛋 V1.1.2（加入了3套首页主题）
+const APP_VERSION := "V1.1.2"
 ## 以 iOS v2.1.8 源码为唯一参照：坐标系直接用 iOS pt（基准 956×440
 ## 横屏，iPhone 16 Pro Max 逻辑分辨率），源码常量原样搬入，绘制时乘缩放 s。
 ## Swift 的 w/h 是安全区尺寸（838×419），这里 wp/hp 为全屏 pt，
@@ -40,6 +40,8 @@ var tex_joker_big: Texture2D
 var tex_joker_small: Texture2D
 var tex_avatars: Array = [] # 座位 0你 1左 2对 3右（iOS 座位序）
 var tex_bgs: Dictionary = {}
+var tex_home_bgs: Array = [] # 首页背景三套：赌场牌桌/国风庭院/海边落日
+var home_bg_idx := 0 # 每次冷启动随机一张，同一次运行内不变
 var bg_options := [
 	["oval1", "皇家深蓝"], ["oval2", "翡翠竹韵"],
 	["oval3", "朱砂祥云"], ["oval4", "紫夜星河"],
@@ -298,6 +300,9 @@ func _ready() -> void:
 	for o in bg_options:
 		var fname: String = "TableBg" + o[0].capitalize().replace(" ", "") + ".jpg"
 		tex_bgs[o[0]] = load("res://assets/" + fname)
+	tex_home_bgs = [load("res://assets/HomeBg1.jpg"),
+		load("res://assets/HomeBg2.jpg"), load("res://assets/HomeBg4.jpg")]
+	home_bg_idx = rng.randi_range(0, tex_home_bgs.size() - 1)
 	sound = SoundScript.new()
 	sound.setup(self)
 	sound.set_bgm(set_bgm)
@@ -434,7 +439,14 @@ void fragment() {
 			overlay = "settings"
 			overlay_t = 1.0
 			settings_scroll = 0.0 if shot_mode == "settings0" else 99999.0
-		elif shot_mode in ["licenses", "licensesbottom"]:
+		elif shot_mode in ["homebg1", "homebg2", "homebg4"]:
+			# 首页背景三套截图：1赌场牌桌/2国风庭院/4海边落日
+			home_bg_idx = {"homebg1": 0, "homebg2": 1, "homebg4": 2}[shot_mode]
+		elif shot_mode in ["homebtnA", "homebtnB", "homewebA", "homewebB"]:
+			# 首页按钮风格截图：A国风金玉 / B现代电竞（web 版含下载横幅）
+			set_btn_style = "esport" if shot_mode.ends_with("B") else "guofeng"
+			shot_web = shot_mode.begins_with("homeweb")
+		elif shot_mode in ["licenses", "licensesbottom", "licenseshome"]:
 			overlay = "licenses"
 			overlay_t = 1.0
 			licenses_scroll = 99999.0 if shot_mode == "licensesbottom" else 0.0
@@ -537,7 +549,9 @@ void fragment() {
 	if shot_mode != "":
 		# 仅截图模式才设定时退出；普通运行设了会在 0.4s 后 quit()，
 		# 网页版主循环停止、画面冻在启动动画半空（V1.1 网页卡死根因）
-		shot_t = 3.4 if shot_mode in ["home", "homeweb"] else 0.4
+		shot_t = 3.4 if shot_mode in ["home", "homeweb", "homebtnA",
+			"homebtnB", "homewebA", "homewebB", "homebg1", "homebg2",
+			"homebg4"] else 0.4
 
 
 func _card(rank: String, suit: String) -> Dictionary:
@@ -564,17 +578,18 @@ func _init_hand() -> void:
 
 
 func _init_float_cards() -> void:
-	# HomeView specs 原样：牌面/相对位置/旋转角
+	# 漂浮牌初始位置避开左半屏人物脸（左上）与右半屏标题按钮区，
+	# 分布在顶部/底部/中缝边缘，之后自由飘动（物理里有脸部排斥区）
 	var specs := [
-		["大王", "", 0.10, 0.22, -14.0],
-		["A", "♠", 0.24, 0.78, 10.0],
-		["K", "♥", 0.88, 0.20, 13.0],
-		["小王", "", 0.91, 0.76, -10.0],
-		["Q", "♦", 0.05, 0.52, 8.0],
-		["J", "♣", 0.96, 0.48, -7.0],
-		["10", "♥", 0.36, 0.13, -6.0],
-		["9", "♠", 0.66, 0.86, 7.0],
-		["8", "♦", 0.70, 0.11, 5.0],
+		["大王", "", 0.38, 0.16, -14.0],
+		["A", "♠", 0.28, 0.84, 10.0],
+		["K", "♥", 0.46, 0.30, 13.0],
+		["小王", "", 0.48, 0.78, -10.0],
+		["Q", "♦", 0.36, 0.62, 8.0],
+		["J", "♣", 0.50, 0.48, -7.0],
+		["10", "♥", 0.52, 0.10, -6.0],
+		["9", "♠", 0.44, 0.90, 7.0],
+		["8", "♦", 0.30, 0.55, 5.0],
 	]
 	float_cards.clear()
 	for sp in specs:
@@ -891,6 +906,19 @@ func _game_btn_preview(r: Rect2, variant: String,
 			_a(edge, alpha), 2.2 * s, true)
 
 
+func _home_btn(r: Rect2, prominent: bool = false,
+		pressed: bool = false) -> void:
+	# 首页按钮跟随设置按钮风格，与局内同一绘制：国风金玉=玉石绿金边云纹
+	# （完整对局主卡朱红突出），现代电竞=深色斜切霓虹青光边（主卡蓝紫渐变）。
+	# 布局尺寸/点击区不变，只换绘制。
+	_game_btn_preview(r, "primary" if prominent else "normal", pressed, 1.0)
+
+
+func _home_fg(prominent: bool = false, alpha: float = 1.0) -> Color:
+	var c := _btn_fg("primary" if prominent else "normal")
+	return Color(c.r, c.g, c.b, c.a * alpha)
+
+
 func _game_btn(r: Rect2, variant: String = "normal",
 		pressed: bool = false, alpha: float = 1.0) -> void:
 	if set_btn_style != "":
@@ -1039,7 +1067,7 @@ func _settings_metrics() -> Dictionary:
 	var rows_n := int(ceil(float(bg_options.size()) / 4.0))
 	var grid_h := cell_h * rows_n + 8.0 * maxf(0.0, rows_n - 1.0)
 	var bg_h := 12.0 + 32.0 + 8.0 + grid_h + 12.0
-	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0 + 10.0 + 52.0
+	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0
 	var view_h := panel.size.y - 120.0
 	return {"panel": panel, "iw": iw, "col_w": col_w, "thumb_h": thumb_h,
 		"cell_h": cell_h, "grid_h": grid_h, "bg_h": bg_h,
@@ -2440,9 +2468,7 @@ func _activate(id: String) -> void:
 		"licenses_back":
 			if sound: sound.click()
 			_haptic()
-			overlay = "settings"
-			overlay_t = 1.0
-			overlay_closing = false
+			_close_overlay() # 开源许可入口在首页，返回首页
 		"close_overlay":
 			if sound: sound.click()
 			_haptic()
@@ -2612,7 +2638,10 @@ func _scroll_overlay(dy: float) -> void:
 			licenses_scroll = clampf(licenses_scroll + dy, 0,
 				maxf(0.0, _licenses_content_h() - view_h2))
 		"changelog":
-			changelog_scroll = 0.0
+			var ph3 := minf(458.0, _safe_h() - 32)
+			var view_h3 := ph3 - 72 - 88
+			changelog_scroll = clampf(changelog_scroll + dy, 0,
+				maxf(0.0, _changelog_content_h() - view_h3))
 
 
 func _overlay_panel_rect() -> Rect2:
@@ -2625,7 +2654,7 @@ func _overlay_panel_rect() -> Rect2:
 			return Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 		"changelog":
 			var pw2 := minf(680.0, wp - 56)
-			var ph2 := minf(248.0, _safe_h() - 32)
+			var ph2 := minf(458.0, _safe_h() - 32)
 			return Rect2((wp - pw2) / 2, (_safe_h() - ph2) / 2, pw2, ph2)
 		"apptip":
 			var pw4 := minf(640.0, wp - 56)
@@ -3276,7 +3305,8 @@ func _bg_signature() -> String:
 		team_level_idx, finished, no_beat, ai_thinking_seat,
 		str(hands[2].size()) if finished.has(0) else "",
 		card_tex_ready, set_btn_style, int(countdown) if phase == "my" else 0,
-		int(safe_m), int(safe_b), str(sel_lift), quick_note, avatar_keys, net_role])
+		int(safe_m), int(safe_b), str(sel_lift), quick_note, avatar_keys, net_role,
+		home_bg_idx])
 
 
 func _overlay_signature() -> String:
@@ -3300,8 +3330,11 @@ func _step_float_cards(delta: float) -> void:
 	# HomeView.step 物理：随机转向、目标速度、中央排斥、牌间分离、边界柔和转向
 	var cw := _float_card_w()
 	var margin := cw * 0.72
-	var zone := Rect2(safe_m + _safe_w() * 0.20, _safe_h() * 0.24, _safe_w() * 0.60, _safe_h() * 0.56)
+	# 标题按钮区在右半屏，漂浮牌避开；左上人物脸区同样排斥不挡脸
+	var zone := Rect2(wp * 0.52, _safe_h() * 0.16, wp * 0.42, _safe_h() * 0.70)
 	var zc := zone.get_center()
+	var face := Rect2(0, 0, wp * 0.26, _safe_h() * 0.52)
+	var fc := face.get_center()
 	for i in float_cards.size():
 		var c: Dictionary = float_cards[i]
 		if not c["placed"]:
@@ -3321,7 +3354,12 @@ func _step_float_cards(delta: float) -> void:
 			vel = vel / speed * ns
 		if zone.has_point(pos):
 			var away := (pos - zc).normalized()
-			vel += away * 95.0 * delta
+			vel += away * 260.0 * delta
+		if face.has_point(pos):
+			var faway := (pos - fc).normalized()
+			if faway == Vector2.ZERO:
+				faway = Vector2(1, 0.4).normalized()
+			vel += faway * 280.0 * delta
 		var desired := cw * 2.0
 		for j in float_cards.size():
 			if j == i:
@@ -3337,8 +3375,8 @@ func _step_float_cards(delta: float) -> void:
 		var soft := 56.0
 		if pos.x < safe_m + margin + soft:
 			vel.x += (safe_m + margin + soft - pos.x) * 2.6 * delta
-		if pos.x > wp - safe_m - margin - soft:
-			vel.x -= (pos.x - (wp - safe_m - margin - soft)) * 2.6 * delta
+		if pos.x > wp * 0.52 - soft:
+			vel.x -= (pos.x - (wp * 0.52 - soft)) * 2.6 * delta
 		if pos.y < margin + soft:
 			vel.y += (margin + soft - pos.y) * 2.6 * delta
 		if pos.y > _safe_h() - margin - soft:
@@ -3347,8 +3385,9 @@ func _step_float_cards(delta: float) -> void:
 		if pos.x < safe_m + margin:
 			pos.x = safe_m + margin
 			vel.x = absf(vel.x) * 0.85
-		if pos.x > wp - safe_m - margin:
-			pos.x = wp - safe_m - margin
+		if pos.x > wp * 0.52:
+			# 漂浮牌只在左半屏活动，不盖右半屏标题按钮
+			pos.x = wp * 0.52
 			vel.x = -absf(vel.x) * 0.85
 		if pos.y < margin:
 			pos.y = margin
@@ -3448,14 +3487,23 @@ func _draw_dyn() -> void:
 
 
 func _draw_changelog_btn() -> void:
+	# 首页右上角：开源许可（左）+ 更新日志（右），风格跟随设置按钮风格
+	var fg := _home_fg()
 	var log_w := 16 * 2 + 16 + 6 + _text_w("更新日志", 14)
 	var log_r := Rect2(wp - safe_m - 14 - log_w, 6, log_w, 33)
+	var lic_w := 16 * 2 + 16 + 6 + _text_w("开源许可", 14)
+	var lic_r := Rect2(log_r.position.x - 10 - lic_w, 6, lic_w, 33)
 	if overlay == "":
+		_add_btn("licenses", lic_r)
 		_add_btn("changelog", log_r)
-	_navy_gold_btn(log_r, false, false, false,
+	_home_btn(lic_r, false,
+		press_button == "licenses" and press_kind == "button")
+	_icon("doc", Vector2(lic_r.position.x + 16 + 8, lic_r.position.y + 16.5), 14, fg)
+	_text_left(lic_r.position.x + 16 + 16 + 6, lic_r.position.y + 16.5, "开源许可", 14, fg)
+	_home_btn(log_r, false,
 		press_button == "changelog" and press_kind == "button")
-	_icon("doc", Vector2(log_r.position.x + 16 + 8, log_r.position.y + 16.5), 14, GOLD_LIGHT)
-	_text_left(log_r.position.x + 16 + 16 + 6, log_r.position.y + 16.5, "更新日志", 14, GOLD_LIGHT)
+	_icon("doc", Vector2(log_r.position.x + 16 + 8, log_r.position.y + 16.5), 14, fg)
+	_text_left(log_r.position.x + 16 + 16 + 6, log_r.position.y + 16.5, "更新日志", 14, fg)
 
 
 func _draw_badge_dynamics(seat: int, center: Vector2, compact: bool) -> void:
@@ -3488,6 +3536,12 @@ func _draw_badge_dynamics(seat: int, center: Vector2, compact: bool) -> void:
 
 
 func _draw_home_bg() -> void:
+	# 冷启动随机一张：动漫美女持牌占左半屏，右半屏场景留标题按钮
+	if home_bg_idx >= 0 and home_bg_idx < tex_home_bgs.size() \
+			and tex_home_bgs[home_bg_idx]:
+		cv.draw_texture_rect(tex_home_bgs[home_bg_idx],
+			R(0, 0, wp, hp), false)
+		return
 	_grad_rect(Rect2(0, 0, wp, hp), NAVY_LIGHT, NAVY_DEEP, 0)
 	if glow_tex:
 		var rx := maxf(wp, hp) * 0.55
@@ -3511,31 +3565,36 @@ func _ornament(cx: float, cy: float, w: float, flipped: bool) -> void:
 
 func _draw_home() -> void:
 	_draw_home_bg()
-	# VStack(spacing10) 居中：标题块 + 模式卡 + 联机行（网页版为下载 App 提示横幅）+ 规则/设置
+	# 人物占左半屏，标题按钮区移到右半屏居中：标题 + 模式卡上下排 +
+	# 联机行（网页版为下载 App 提示横幅）+ 规则/设置
 	var show_lan := not _is_web()
+	var cx := wp * 0.735
 	var title_h := 62.0 + 6 + 17
-	var mode_h := 97.0
+	var mode_h := 72.0
 	var lan_h := 41.0
 	var small_h := 39.0
-	var total := title_h + mode_h + lan_h + small_h + 30.0
-	var y := (_safe_h() - total) / 2
-	# 标题 52pt black rounded 金渐变双阴影
-	_text(wp / 2, y + 34, "一起来掼蛋", 52, Color(GOLD.r, GOLD.g, GOLD.b, 0.45))
-	_text_shadow(wp / 2, y + 31, "一起来掼蛋", 52, GOLD_LIGHT,
-		Color(0, 0, 0, 0.6), 3)
+	var total := title_h + mode_h * 2 + lan_h + small_h + 40.0
+	var y := maxf(46.0, (_safe_h() - total) / 2)
+	# 标题 52pt 金字深阴影（亮背景上靠阴影衬托）
+	_text(cx, y + 34, "一起来掼蛋", 52, Color(0, 0, 0, 0.55))
+	_text(cx, y + 33, "一起来掼蛋", 52, Color(GOLD.r, GOLD.g, GOLD.b, 0.45))
+	_text_shadow(cx, y + 31, "一起来掼蛋", 52, GOLD_LIGHT,
+		Color(0, 0, 0, 0.75), 3)
 	var sub := "◆ 两副牌 · 逢人配 · 升级打 A ◆"
 	var sub_y := y + 62 + 6 + 8.5
 	var sub_w := _text_w(sub, 14)
-	_ornament(wp / 2 - sub_w / 2 - 10 - 32, sub_y, 64, true)
-	_text(wp / 2, sub_y, sub, 14, Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
-	_ornament(wp / 2 + sub_w / 2 + 10 + 32, sub_y, 64, false)
+	_ornament(cx - sub_w / 2 - 10 - 32, sub_y, 64, true)
+	_text(cx, sub_y + 1, sub, 14, Color(0, 0, 0, 0.65))
+	_text(cx, sub_y, sub, 14, Color(CREAM.r, CREAM.g, CREAM.b, 0.95))
+	_ornament(cx + sub_w / 2 + 10 + 32, sub_y, 64, false)
 	y += title_h + 10
-	# 模式卡左右并排：宽 min(300, w*0.36)，间距16
-	var bw := minf(300.0, _safe_w() * 0.36)
-	var x0 := (wp - bw * 2 - 16) / 2
+	# 模式卡右半屏上下排，宽 360
+	var bw := minf(360.0, wp * 0.40)
+	var x0 := cx - bw / 2
 	_mode_card(Rect2(x0, y, bw, mode_h), "quick", "轻松短局", "快速开始",
 		"只打一副牌 · 打完立即结算", false)
-	_mode_card(Rect2(x0 + bw + 16, y, bw, mode_h), "full", "经典长局", "完整对局",
+	y += mode_h + 10
+	_mode_card(Rect2(x0, y, bw, mode_h), "full", "经典长局", "完整对局",
 		"升级打 A · 进贡还贡，一路打到过 A", true)
 	y += mode_h + 10
 	if show_lan:
@@ -3543,35 +3602,33 @@ func _draw_home() -> void:
 		var lan_title := "局域网联机"
 		var lan_desc := "同 WiFi · 可添加 AI"
 		var lan_w := 30 * 2 + 20 + 8 + _text_w(lan_title, 19) + 8 + _text_w(lan_desc, 12.5)
-		var lan_r := Rect2((wp - lan_w) / 2, y, lan_w, lan_h)
+		var lan_r := Rect2(cx - lan_w / 2, y, lan_w, lan_h)
 		if overlay == "":
 			_add_btn("lan", lan_r)
-		_navy_gold_btn(lan_r, false, false, false, press_button == "lan" and press_kind == "button")
+		_home_btn(lan_r, false, press_button == "lan" and press_kind == "button")
 		var lx := lan_r.position.x + 30
-		_icon("wifi", Vector2(lx + 10, y + lan_h / 2), 19, GOLD_LIGHT)
+		_icon("wifi", Vector2(lx + 10, y + lan_h / 2), 19, _home_fg())
 		lx += 20 + 8
-		_text_left(lx, y + lan_h / 2, lan_title, 19, GOLD_LIGHT)
+		_text_left(lx, y + lan_h / 2, lan_title, 19, _home_fg())
 		lx += _text_w(lan_title, 19) + 8
-		_text_left(lx, y + lan_h / 2, lan_desc, 12.5,
-			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
+		_text_left(lx, y + lan_h / 2, lan_desc, 12.5, _home_fg(false, 0.85))
 		y += lan_h + 10
 	else:
 		# 网页版提示横幅：局域网联机请下载 App 版，点击看说明
 		var tip_txt := "局域网联机请下载 App 版 · 同 WiFi 与好友同桌对局"
 		var tip_w := 30 * 2 + 24 + 8 + _text_w(tip_txt, 16.5) + 8 + _text_w(">", 16.5)
-		var tip_r := Rect2((wp - tip_w) / 2, y, tip_w, lan_h)
+		var tip_r := Rect2(cx - tip_w / 2, y, tip_w, lan_h)
 		if overlay == "":
 			_add_btn("app_tip", tip_r)
-		_navy_gold_btn(tip_r, false, false, false,
+		_home_btn(tip_r, false,
 			press_button == "app_tip" and press_kind == "button")
 		var tx := tip_r.position.x + 30
 		cv.draw_string(emoji_font, Vector2(tx * s, (y + lan_h / 2 + 8) * s),
 			"🎨", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
 		tx += 24 + 8
-		_text_left(tx, y + lan_h / 2, tip_txt, 16.5, GOLD_LIGHT)
+		_text_left(tx, y + lan_h / 2, tip_txt, 16.5, _home_fg())
 		tx += _text_w(tip_txt, 16.5) + 8
-		_text_left(tx, y + lan_h / 2, ">", 16.5,
-			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
+		_text_left(tx, y + lan_h / 2, ">", 16.5, _home_fg(false, 0.85))
 		y += lan_h + 10
 	# 规则/设置小按钮并排 spacing14，padding h26 v10，16pt
 	var small_defs := [["rules", "规则", "book"], ["settings", "设置", "gear"]]
@@ -3581,23 +3638,25 @@ func _draw_home() -> void:
 		var w2 := 26 * 2 + 17 + 6 + _text_w(d[1], 16)
 		widths.append(w2)
 		sw_total += w2
-	var sx := (wp - sw_total) / 2
+	var sx := cx - sw_total / 2
 	for i in small_defs.size():
 		var r := Rect2(sx, y, widths[i], small_h)
 		if overlay == "":
 			_add_btn(small_defs[i][0], r)
-		_navy_gold_btn(r, false, false, false,
+		_home_btn(r, false,
 			press_button == small_defs[i][0] and press_kind == "button")
-		_icon(small_defs[i][2], Vector2(sx + 26 + 8.5, y + small_h / 2), 16, GOLD_LIGHT)
-		_text_left(sx + 26 + 17 + 6, y + small_h / 2, small_defs[i][1], 16, GOLD_LIGHT)
+		_icon(small_defs[i][2], Vector2(sx + 26 + 8.5, y + small_h / 2), 16, _home_fg())
+		_text_left(sx + 26 + 17 + 6, y + small_h / 2, small_defs[i][1], 16, _home_fg())
 		sx += widths[i] + 14
 	# 版本号右下 trailing16 bottom10，13pt goldLight0.85
 	var vt := APP_VERSION
+	_text_left(wp - safe_m - 16 - _text_w(vt, 13), _safe_h() - 9 - 6.5, vt, 13,
+		Color(0, 0, 0, 0.65))
 	_text_left(wp - safe_m - 16 - _text_w(vt, 13), _safe_h() - 10 - 6.5, vt, 13,
-		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
+		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.95))
 	if quick_note != "":
 		var qw := _text_w(quick_note, 15) + 36
-		var qr := Rect2((wp - qw) / 2, 14, qw, 36)
+		var qr := Rect2(cx - qw / 2, 14, qw, 36)
 		_info_panel(qr)
 		_text(qr.get_center().x, qr.get_center().y, quick_note, 15, GOLD_LIGHT)
 
@@ -3606,18 +3665,13 @@ func _mode_card(r: Rect2, id: String, tag: String, title: String,
 		desc: String, prominent: bool) -> void:
 	if overlay == "":
 		_add_btn(id, r)
-	_navy_gold_btn(r, prominent, false, false,
+	_home_btn(r, prominent,
 		press_button == id and press_kind == "button")
-	var dark := Color(0.25, 0.15, 0.0)
-	var cy := r.position.y + 14
-	_text(r.get_center().x, cy + 7, tag, 12,
-		Color(0.35, 0.20, 0.0, 0.8) if prominent
-		else Color(GOLD.r, GOLD.g, GOLD.b, 0.9))
-	_text(r.get_center().x, cy + 14 + 4 + 15, title, 26,
-		dark if prominent else GOLD_LIGHT)
-	_text(r.get_center().x, cy + 14 + 4 + 31 + 4 + 7.5, desc, 12.5,
-		Color(dark.r, dark.g, dark.b, 0.85) if prominent
-		else Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
+	var cy := r.position.y + 8
+	_text(r.get_center().x, cy + 6, tag, 12, _home_fg(prominent, 0.85))
+	_text(r.get_center().x, cy + 30, title, 26, _home_fg(prominent))
+	_text(r.get_center().x, cy + 53, desc, 12.5,
+		_home_fg(prominent, 0.85))
 
 
 func _draw_float_cards() -> void:
@@ -4857,24 +4911,15 @@ func _draw_announce() -> void:
 		Color(0.35, 0.20, 0.0))
 	_text_left(cap.position.x + cap_w + 8, hy + 25, "新版本来啦", 13.5, CREAM)
 	# 条目：日志那一句
-	var iy := panel.position.y + 128
+	var iy := panel.position.y + 150
 	cv.draw_circle(P(panel.position.x + 51, iy), 21 * s,
 		Color(GOLD.r, GOLD.g, GOLD.b, 0.20))
 	cv.draw_arc(P(panel.position.x + 51, iy), 21 * s, 0, TAU, 40,
 		Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
 	cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy + 8) * s),
-		"🎨", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
-	_text_left(panel.position.x + 86, iy, "加入了2套局内按钮风格", 16.5, CREAM)
+		"🖼️", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
+	_text_left(panel.position.x + 86, iy, "加入了3套首页主题", 16.5, CREAM)
 	_text(panel.position.x + pw - 40, iy, "◆", 8, GOLD)
-	var iy2 := iy + 46
-	cv.draw_circle(P(panel.position.x + 51, iy2), 21 * s,
-		Color(GOLD.r, GOLD.g, GOLD.b, 0.20))
-	cv.draw_arc(P(panel.position.x + 51, iy2), 21 * s, 0, TAU, 40,
-		Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
-	cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy2 + 8) * s),
-		"🛠️", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
-	_text_left(panel.position.x + 86, iy2, "本次更新修复了一些已知bug", 16.5, CREAM)
-	_text(panel.position.x + pw - 40, iy2, "◆", 8, GOLD)
 	_text(panel.get_center().x, panel.position.y + ph - 92,
 		"祝打牌愉快，头游常伴！", 15, GOLD_LIGHT)
 	_text(panel.get_center().x, panel.position.y + ph - 72,
@@ -5073,7 +5118,7 @@ func _draw_settings() -> void:
 		_glass_row(_clip_y(br2, view_top, view_bot), 26)
 		_settings_icon(Vector2(ix + 30, cy + 26), "sparkle")
 		_text_left(ix + 56, cy + 19, "按钮风格", 16, CREAM)
-		_text_left(ix + 56, cy + 38, "对局按钮 · 首出 · 信息框", 11,
+		_text_left(ix + 56, cy + 38, "首页 · 对局按钮 · 首出 · 信息框", 11,
 			Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
 		var seg_w := 118.0
 		var seg_x := ix + iw - 14 - seg_w * 2 - 8
@@ -5189,18 +5234,7 @@ func _draw_settings() -> void:
 			_text(panel.get_center().x, cy + 8, ln, 12,
 				Color(CREAM.r, CREAM.g, CREAM.b, 0.65))
 		cy += 15
-	cy += 10
-	var lr := Rect2(ix, cy, iw, 52)
-	if lr.position.y + 52 > view_top and lr.position.y < view_bot:
-		_glass_row(_clip_y(lr, view_top, view_bot), 26)
-		_settings_icon(Vector2(ix + 30, cy + 26), "doc")
-		_text_left(ix + 56, cy + 19, "开源许可", 16, CREAM)
-		_text_left(ix + 56, cy + 38, "Godot Engine · Noto 字体声明", 11,
-			Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
-		_text(ix + iw - 28, cy + 26, ">", 20, GOLD_LIGHT)
-		if lr.get_center().y > view_top and lr.get_center().y < view_bot:
-			_add_btn("licenses", lr)
-	cy += 52
+	# 开源许可入口已移到首页右上角（更新日志左边），设置页不再放
 	# 视口上下裁切遮罩（面板底色近似），再画边框/标题/关闭
 	cv.draw_rect(R(panel.position.x + 3, panel.position.y + 3,
 		panel.size.x - 6, view_top - panel.position.y - 3),
@@ -5428,12 +5462,29 @@ func _draw_licenses() -> void:
 		NAVY_DEEP)
 	_rrect(panel, Color(0, 0, 0, 0), GOLD, 1.8, 22)
 	_panel_header(panel, "开源许可")
-	var btn_w := 54 * 2 + _text_w("返回设置", 17)
+	var btn_w := 54 * 2 + _text_w("返回首页", 17)
 	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 16 - 46, btn_w, 46)
 	_navy_gold_btn(br, true)
-	_text(br.get_center().x, br.get_center().y, "返回设置", 17,
+	_text(br.get_center().x, br.get_center().y, "返回首页", 17,
 		Color(0.25, 0.15, 0.0))
 	_add_btn("licenses_back", br)
+
+
+func _changelog_sections() -> Array:
+	# 版本条目（Hayden 定稿）：新版在上、旧版保留在下
+	return [
+		["V1.1.2", true, [["🖼️", "加入了3套首页主题"]]],
+		["V1.1.1", false, [["🎨", "加入了2套局内按钮风格"], ["🛠️", "本次更新修复了一些已知bug"]]],
+		["V1.1", false, [["📶", "局域网联机上线，同 WiFi 建房与好友同桌"]]],
+		["V1.0", false, [["🎉", "一起来掼蛋 V1.0 首发"]]],
+	]
+
+
+func _changelog_content_h() -> float:
+	var total := 12.0
+	for sec in _changelog_sections():
+		total += 50.0 + sec[2].size() * 34.0
+	return total
 
 
 func _draw_changelog() -> void:
@@ -5462,29 +5513,34 @@ func _draw_changelog() -> void:
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
 	# 版本条目（Hayden 定稿，每版一句）：金胶囊版本标题 + 条目，
 	# 排版照 iOS 日志页 versionSection/itemRow；新版在上、旧版保留在下
-	var sections := [
-		["V1.1.1", true, [["🎨", "加入了2套局内按钮风格"], ["🛠️", "本次更新修复了一些已知bug"]]],
-		["V1.1", false, [["📶", "局域网联机上线，同 WiFi 建房与好友同桌"]]],
-		["V1.0", false, [["🎉", "一起来掼蛋 V1.0 首发"]]],
-	]
-	var sec_y := hy + 52
+	var sections := _changelog_sections()
+	var view_top := hy + 40
+	var view_bot := panel.position.y + ph - 72
+	changelog_scroll = clampf(changelog_scroll, 0.0,
+		maxf(0.0, _changelog_content_h() - (view_bot - view_top)))
+	var sec_y := view_top + 12 - changelog_scroll
 	for sec in sections:
+		var sec_visible := sec_y > view_top - 16 and sec_y < view_bot + 16
 		var cap_w := _text_w(sec[0], 14) + 24
 		var cap := Rect2(panel.position.x + 30, sec_y - 11, cap_w, 22)
-		_grad_rect(cap, GOLD_LIGHT, GOLD, 11)
-		_rrect(cap, Color(0, 0, 0, 0), GOLD_LIGHT, 1, 11)
-		_text(cap.get_center().x, cap.get_center().y, sec[0], 14,
-			Color(0.35, 0.20, 0.0))
 		var cur_x := cap.position.x + cap_w + 8
-		if sec[1]:
-			_text_left(cur_x, sec_y, "当前版本", 12, GOLD_LIGHT)
-			cur_x += _text_w("当前版本", 12) + 8
-		cv.draw_line(Vector2(cur_x * s, sec_y * s),
-			Vector2((panel.position.x + pw - 30) * s, sec_y * s),
-			Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 1.2 * s, true)
+		if sec_visible:
+			_grad_rect(cap, GOLD_LIGHT, GOLD, 11)
+			_rrect(cap, Color(0, 0, 0, 0), GOLD_LIGHT, 1, 11)
+			_text(cap.get_center().x, cap.get_center().y, sec[0], 14,
+				Color(0.35, 0.20, 0.0))
+			if sec[1]:
+				_text_left(cur_x, sec_y, "当前版本", 12, GOLD_LIGHT)
+				cur_x += _text_w("当前版本", 12) + 8
+			cv.draw_line(Vector2(cur_x * s, sec_y * s),
+				Vector2((panel.position.x + pw - 30) * s, sec_y * s),
+				Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 1.2 * s, true)
 		# 表情单独放大绘制（彩色位图字形同字号偏小），文案一字不改
 		var item_y := sec_y + 38
 		for item in sec[2]:
+			if item_y <= view_top - 16 or item_y >= view_bot + 16:
+				item_y += 34
+				continue
 			if item[0] != "":
 				cv.draw_string(emoji_font,
 					Vector2((panel.position.x + 30) * s, (item_y + 7) * s),
@@ -5495,6 +5551,32 @@ func _draw_changelog() -> void:
 			_text_left(panel.position.x + 30 + 27, item_y, item[1], 16, CREAM)
 			item_y += 34
 		sec_y = item_y + 12
+	# 上下遮罩裁切滚动内容（渐变与面板底一致），面板外溢出恢复遮罩暗色
+	_grad_rect(Rect2(panel.position.x + 3, panel.position.y + 3,
+		panel.size.x - 6, view_top - panel.position.y - 3),
+		NAVY_LIGHT, NAVY_LIGHT.lerp(NAVY_DEEP, 0.35), 0)
+	_grad_rect(Rect2(panel.position.x + 3, view_bot,
+		panel.size.x - 6, panel.position.y + panel.size.y - view_bot - 3),
+		NAVY_LIGHT.lerp(NAVY_DEEP, 0.82), NAVY_DEEP, 0)
+	cv.draw_rect(R(0, panel.position.y + panel.size.y, wp,
+		hp - panel.position.y - panel.size.y), Color(0, 0, 0, 0.62))
+	cv.draw_rect(R(0, view_bot, panel.position.x, hp - view_bot),
+		Color(0, 0, 0, 0.62))
+	cv.draw_rect(R(panel.position.x + panel.size.x, view_bot,
+		wp - panel.position.x - panel.size.x, hp - view_bot),
+		Color(0, 0, 0, 0.62))
+	_rrect(panel, Color(0, 0, 0, 0), GOLD, 2.4, 26)
+	_rrect(panel.grow(-6), Color(0, 0, 0, 0),
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.45), 1, 20)
+	for side in [-1, 1]:
+		var c2 := Vector2(panel.get_center().x + side * (pw / 2 - 30 - 21), hy)
+		cv.draw_set_transform(c2 * s, deg_to_rad(11.0 * side), Vector2.ONE)
+		_draw_card(Rect2(-21, -29.8, 42, 59.6),
+			"大王" if side > 0 else "小王", "", 1.0, true)
+		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_text(panel.get_center().x, hy - 12, "更新日志", 26, GOLD_LIGHT)
+	_text(panel.get_center().x, hy + 14, "一起来掼蛋 · " + APP_VERSION, 13.5,
+		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
 	var btn_w := 58 * 2 + _text_w("关闭", 18)
 	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 18 - 46, btn_w, 46)
 	_navy_gold_btn(br, true)

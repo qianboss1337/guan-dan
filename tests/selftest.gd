@@ -31,8 +31,12 @@ func run() -> void:
 	m.safe_b = 21.0
 	m.s = 2.0
 	check("首页9张漂浮牌", m.float_cards.size() == 9)
-	check("漂浮牌首张大王spec", m.float_cards[0]["rank"] == "大王"
-		and m.float_cards[0]["rel"] == Vector2(0.10, 0.22))
+	check("漂浮牌首张大王spec避开人物脸", m.float_cards[0]["rank"] == "大王"
+		and m.float_cards[0]["rel"] == Vector2(0.38, 0.16))
+	check("首页背景三套已加载", m.tex_home_bgs.size() == 3
+		and m.tex_home_bgs[0] != null and m.tex_home_bgs[1] != null
+		and m.tex_home_bgs[2] != null)
+	check("冷启动随机背景下标合法", m.home_bg_idx >= 0 and m.home_bg_idx <= 2)
 	check("牌宽58pt不缩小", absf(m._card_w() - 58.0) < 0.01)
 
 	m.rng.seed = 20261213
@@ -158,6 +162,8 @@ func run() -> void:
 	m._save_settings()
 	m._activate("settings")
 	check("设置页打开", m.overlay == "settings")
+	m._activate("close_overlay")
+	m._process(0.3)
 	m._activate("licenses")
 	check("开源许可页打开且可滚动", m.overlay == "licenses"
 		and m._licenses_content_h() > 300.0
@@ -165,8 +171,8 @@ func run() -> void:
 	m._scroll_overlay(120)
 	check("开源许可页滚动", m.licenses_scroll > 0.0)
 	m._activate("licenses_back")
-	check("开源许可返回设置", m.overlay == "settings")
-	m._activate("close_overlay")
+	m._process(0.3)
+	check("开源许可返回首页", m.overlay == "")
 	m._activate("rules")
 	check("规则页打开", m.overlay == "rules")
 	m._activate("close_overlay")
