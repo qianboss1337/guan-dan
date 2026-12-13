@@ -36,3 +36,7 @@
 ## 素材
 
 大小王原图、真人头像、9 张牌桌背景、BGM、424 条人物语音均来自现版素材。仓库发布时二进制素材以 `.b64` 文本存放，导出前运行 `decode_assets.py` 还原。
+
+## 许可
+
+本项目采用 GNU General Public License v3.0（GPL-3.0）许可，详见 [LICENSE](LICENSE)。

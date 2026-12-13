@@ -72,3 +72,10 @@ scripts/lan.gd
 scripts/lan.gd.uid
 tests/test_lan.gd
 tests/test_lan.gd.uid
+ios/plugins/battery/battery.gdip
+ios/plugins/battery/battery_ios.h
+ios/plugins/battery/battery_ios.mm
+ios/plugins/battery/battery_plugin.h
+ios/plugins/battery/battery_plugin.cpp
+ios/plugins/battery/README.md
+LICENSE
