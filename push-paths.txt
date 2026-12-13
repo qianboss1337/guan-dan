@@ -91,3 +91,4 @@ ios/plugins/orientation/orientation_ios.mm
 ios/plugins/orientation/orientation_plugin.h
 ios/plugins/orientation/orientation_plugin.cpp
 ios/plugins/orientation/README.md
+version.json

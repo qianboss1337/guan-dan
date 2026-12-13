@@ -182,6 +182,51 @@ func run() -> void:
 	check("新版本判定", m._is_newer_version("V9.9.9")
 		and not m._is_newer_version(m.APP_VERSION)
 		and not m._is_newer_version("V1.0"))
+	# 更新检测：多数据源 + 15 秒超时 + 失败重试 3 次间隔递增
+	check("更新检测多数据源", m.UPDATE_SOURCES.size() == 4
+		and str(m.UPDATE_SOURCES[0]).contains("github.io")
+		and str(m.UPDATE_SOURCES[1]).contains("api.github.com")
+		and str(m.UPDATE_SOURCES[2]).contains("jsdelivr")
+		and m.UPDATE_TIMEOUT == 15.0)
+	check("更新重试间隔递增", m.UPDATE_RETRY_DELAYS.size() == 3
+		and float(m.UPDATE_RETRY_DELAYS[0]) < float(m.UPDATE_RETRY_DELAYS[1])
+		and float(m.UPDATE_RETRY_DELAYS[1]) < float(m.UPDATE_RETRY_DELAYS[2]))
+	var parsed_v: Dictionary = m._parse_update_data(
+		{"version": "V9.9.9", "notes": "说明", "url": "https://example.com"})
+	var parsed_a: Dictionary = m._parse_update_data(
+		{"tag_name": "V9.9.8", "body": "说明2", "html_url": "https://example.org"})
+	check("更新数据两种格式解析", parsed_v["tag"] == "V9.9.9"
+		and parsed_v["notes"] == "说明" and parsed_a["tag"] == "V9.9.8"
+		and parsed_a["url"] == "https://example.org")
+	# 自动检测同版本只提示一次，手动检查忽略已提示记录
+	m.update_seen_tag = "V9.9.9"
+	m.update_pending = false
+	m.update_manual = false
+	m._handle_update_data({"version": "V9.9.9", "notes": "x", "url": "u"})
+	check("自动检测已提示版本不重复弹", not m.update_pending
+		and m.update_status == "newer")
+	m.update_manual = true
+	m._handle_update_data({"version": "V9.9.9", "notes": "x", "url": "u"})
+	check("手动检查发现新版弹窗", m.update_pending
+		and m.update_status == "newer" and m.update_tag == "V9.9.9")
+	m.update_pending = false
+	m._handle_update_data({"version": m.APP_VERSION, "notes": "", "url": ""})
+	check("手动检查已是最新显示结果", m.update_status == "latest"
+		and not m.update_pending)
+	# 全部数据源失败：重试 3 次后显示失败
+	m.update_attempt = 0
+	m.update_status = "checking"
+	for i in 3:
+		m._update_round_failed()
+		check("更新失败安排重试" + str(i + 1), m.update_retry_wait > 0.0
+			and m.update_status == "checking")
+		m.update_retry_wait = -1.0
+	m._update_round_failed()
+	check("更新重试用完显示失败", m.update_status == "failed"
+		and m.update_retry_wait < 0.0)
+	m.update_status = ""
+	m.update_tag = ""
+	m.update_seen_tag = ""
 
 	m._start_game("quick")
 	m._finish_deal()

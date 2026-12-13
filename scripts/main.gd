@@ -6,6 +6,22 @@ const APP_VERSION := "V1.1.3"
 ## Swift 的 w/h 是安全区尺寸（838×419），这里 wp/hp 为全屏 pt，
 ## 公式用 safe_m（左右岛边距）/safe_b（底部 Home 条边距）换算到安全区。规则/AI 在 engine.gd，
 ## 声音/424 条语音在 sound.gd。液态玻璃只能毛玻璃仿、字体为思源黑体。
+# 更新检测数据源（依次尝试，任一成功即判定）：
+# 1) GitHub Pages 的 version.json（github.io 国内相对好连；
+#    需 Pages 部署时把仓库根 version.json 一并发布）
+# 2) GitHub API 最新 Release（最权威，但 api.github.com 国内常连不上）
+# 3) jsDelivr CDN 镜像仓库 version.json（国内好连，分支缓存可能滞后，
+#    只在前两个都失败时兜底；发新版后可 purge 刷新）
+# 4) raw.githubusercontent 仓库 version.json（最后兜底）
+# 每发新版必须同步更新仓库根 version.json 的 version/notes/url。
+const UPDATE_SOURCES := [
+	"https://qianboss1337.github.io/guan-dan/version.json",
+	"https://api.github.com/repos/qianboss1337/guan-dan/releases/latest",
+	"https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version.json",
+	"https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version.json",
+]
+const UPDATE_TIMEOUT := 15.0 # 单个数据源超时（秒），原 8 秒国内慢网不够
+const UPDATE_RETRY_DELAYS := [5.0, 15.0, 30.0] # 全源失败后重试 3 次，间隔递增
 const Guandan := preload("res://scripts/engine.gd")
 const SoundScript := preload("res://scripts/sound.gd")
 const LanScript := preload("res://scripts/lan.gd")
@@ -97,6 +113,13 @@ var update_t := 0.0
 var update_tag := ""
 var update_notes := ""
 var update_url := ""
+var update_inflight := false # 有请求在飞
+var update_manual := false # 本轮是设置页手动检查（忽略已提示记录、显示结果）
+var update_attempt := 0 # 本轮已重试次数（上限 UPDATE_RETRY_DELAYS.size()）
+var update_source_idx := 0 # 本轮正在试第几个数据源
+var update_retry_wait := -1.0 # >=0 时倒计时后重试整轮
+var update_status := "" # 设置页显示：checking / latest / failed / newer
+var update_last_start_ms := 0 # 上轮开始时刻，回前台重查节流用
 var overlay_t := 1.0
 var overlay_closing := false
 var settlement_scroll := 0.0
@@ -1104,7 +1127,9 @@ func _settings_metrics() -> Dictionary:
 	var rows_n := int(ceil(float(bg_options.size()) / 4.0))
 	var grid_h := cell_h * rows_n + 8.0 * maxf(0.0, rows_n - 1.0)
 	var bg_h := 12.0 + 32.0 + 8.0 + grid_h + 12.0
-	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0
+	# App 版多一行「检查更新」（网页版不检测、不显示该行）
+	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + 52.0 + 10.0 \
+		+ (62.0 if not _is_web() else 0.0) + bg_h + 10.0 + 30.0
 	var view_h := panel.size.y - 120.0
 	return {"panel": panel, "iw": iw, "col_w": col_w, "thumb_h": thumb_h,
 		"cell_h": cell_h, "grid_h": grid_h, "bg_h": bg_h,
@@ -2536,6 +2561,20 @@ func _activate(id: String) -> void:
 			update_show = false
 			_open_url(update_url if update_url != "" else
 				"https://github.com/qianboss1337/guan-dan/releases/latest")
+		"check_update":
+			# 设置页手动检查：已知有新版时直接去下载；
+			# 检查中/重试等待中点按忽略，其余立即开查并显示结果
+			if sound: sound.click()
+			_haptic()
+			if update_status == "newer" and _is_newer_version(update_tag):
+				update_seen_tag = update_tag
+				_save_settings()
+				update_pending = false
+				update_show = false
+				_open_url(update_url if update_url != "" else
+					"https://github.com/qianboss1337/guan-dan/releases/latest")
+			elif not update_inflight and update_retry_wait < 0.0:
+				_check_update(true)
 		"home":
 			if sound: sound.click()
 			_haptic()
@@ -3198,13 +3237,18 @@ func _process(delta: float) -> void:
 	if quick_note != "" and time >= quick_note_until:
 		quick_note = ""
 	# 自动检测新版本：只 App 版检测，网页版不检测不弹窗；
-	# 进首页后后台查一次，失败静默；有新版等公告/弹窗关闭再提示
+	# 进首页后后台查，全部数据源失败按递增间隔重试 3 次，
+	# 仍失败静默（设置页手动检查会显示失败）；回前台允许重查
+	if update_retry_wait >= 0.0 and not update_inflight:
+		update_retry_wait -= delta
+		if update_retry_wait < 0.0:
+			_update_try_source()
 	if not _is_web() and not update_checked and shot_mode == "" \
 			and launch_done and state == "home" and wp > hp:
 		update_wait += delta
 		if update_wait >= 1.5:
 			update_checked = true
-			_check_update()
+			_check_update(false)
 	if update_pending and not update_show and not announce_show \
 			and overlay == "" and state == "home" and wp > hp:
 		update_pending = false
@@ -3394,7 +3438,11 @@ func _overlay_signature() -> String:
 		set_vib, set_fps, set_scale, set_bg, set_btn_style, card_tex_ready,
 		int(overlay_t * 20), overlay_closing, announce_show,
 		int(announce_t * 20), phase, int(settlement_scroll),
-		int(safe_m), int(safe_b), _lan_sig()])
+		int(safe_m), int(safe_b), _lan_sig(),
+		# 更新弹窗/设置页检查结果必须进签名，否则签名不变覆盖层不重绘，
+		# 弹窗查到了也画不出来（此前无弹窗的隐藏原因之一）
+		update_show, int(update_t * 20), update_status, update_tag,
+		update_inflight])
 
 
 func _dyn_active() -> bool:
@@ -4973,38 +5021,116 @@ func _is_newer_version(tag: String) -> bool:
 	return false
 
 
-func _check_update() -> void:
+func _notification(what: int) -> void:
+	# App 回到前台允许重查：发布前打开过、或首次因网络失败没查到时，
+	# 切回来不用杀掉重开。60 秒内只重查一次防来回切换刷请求；
+	# 本会话还没查过时不抢跑（交给进首页 1.5 秒的自动检测）。
+	if what != NOTIFICATION_APPLICATION_FOCUS_IN \
+			and what != NOTIFICATION_APPLICATION_RESUMED:
+		return
+	if _is_web() or shot_mode != "" or not update_checked \
+			or update_inflight or update_retry_wait >= 0.0 \
+			or update_show or update_pending:
+		return
+	if Time.get_ticks_msec() - update_last_start_ms < 60000:
+		return
+	_check_update(false)
+
+
+func _check_update(manual: bool) -> void:
 	# 只 App 版检测新版本，网页版直接返回不发请求
 	if _is_web():
 		return
-	# 后台查 GitHub Releases 最新版；查不到/无网/限流一律静默不打扰
+	if update_inflight or update_retry_wait >= 0.0:
+		if manual:
+			update_status = "checking"
+		return
+	update_manual = manual
+	update_attempt = 0
+	update_source_idx = 0
+	update_status = "checking"
+	update_last_start_ms = Time.get_ticks_msec()
+	_update_try_source()
+
+
+func _update_try_source() -> void:
+	# 依次试 UPDATE_SOURCES，任一返回可解析的版本号即判定；
+	# 全部失败才算本轮失败，进入递增间隔重试
+	if update_source_idx >= UPDATE_SOURCES.size():
+		_update_round_failed()
+		return
+	var url: String = UPDATE_SOURCES[update_source_idx]
+	if not url.contains("api.github.com"):
+		# version.json 加时间戳防 CDN/中间缓存返回旧版本
+		url += "?t=" + str(int(Time.get_unix_time_from_system()))
 	var http := HTTPRequest.new()
-	http.timeout = 8.0
+	http.timeout = UPDATE_TIMEOUT
 	add_child(http)
 	http.request_completed.connect(_on_update_checked.bind(http))
-	var err := http.request(
-		"https://api.github.com/repos/qianboss1337/guan-dan/releases/latest",
-		["Accept: application/vnd.github+json",
+	update_inflight = true
+	var err := http.request(url,
+		["Accept: application/json",
 		"User-Agent: YiQiLaiGuanDan"])
 	if err != OK:
+		update_inflight = false
 		http.queue_free()
+		update_source_idx += 1
+		_update_try_source()
+
+
+func _update_round_failed() -> void:
+	if update_attempt < UPDATE_RETRY_DELAYS.size():
+		update_retry_wait = float(UPDATE_RETRY_DELAYS[update_attempt])
+		update_attempt += 1
+		update_source_idx = 0
+		update_status = "checking"
+	else:
+		# 重试用完：自动检测静默，手动检查在设置页显示失败可点重试
+		update_status = "failed"
+		update_manual = false
+		update_retry_wait = -1.0
+
+
+func _parse_update_data(data: Dictionary) -> Dictionary:
+	# 兼容两种格式：version.json 的 version/notes/url，
+	# GitHub API 的 tag_name/body/html_url
+	var tag := str(data.get("version", data.get("tag_name", ""))).strip_edges()
+	return {
+		"tag": tag,
+		"notes": str(data.get("notes", data.get("body", ""))).strip_edges(),
+		"url": str(data.get("url", data.get("html_url", ""))).strip_edges(),
+	}
+
+
+func _handle_update_data(data: Dictionary) -> void:
+	var parsed := _parse_update_data(data)
+	var tag: String = parsed["tag"]
+	update_checked = true
+	if _is_newer_version(tag):
+		update_tag = tag
+		update_notes = parsed["notes"]
+		update_url = parsed["url"]
+		update_status = "newer"
+		# 自动检测同版本只提示一次；手动检查忽略已提示记录照样弹
+		if update_manual or tag != update_seen_tag:
+			update_pending = true
+	else:
+		update_status = "latest"
+	update_manual = false
 
 
 func _on_update_checked(result: int, code: int, _headers: PackedStringArray,
 		body: PackedByteArray, http: HTTPRequest) -> void:
 	http.queue_free()
-	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		return
-	var data: Variant = JSON.parse_string(body.get_string_from_utf8())
-	if not (data is Dictionary):
-		return
-	var tag := str(data.get("tag_name", ""))
-	if tag == "" or tag == update_seen_tag or not _is_newer_version(tag):
-		return
-	update_tag = tag
-	update_notes = str(data.get("body", "")).strip_edges()
-	update_url = str(data.get("html_url", ""))
-	update_pending = true
+	update_inflight = false
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+		var data: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if data is Dictionary and _parse_update_data(data)["tag"] != "":
+			_handle_update_data(data)
+			return
+	# 本源失败（连不上/超时/限流/404/解析不了），换下一个源
+	update_source_idx += 1
+	_update_try_source()
 
 
 func _strip_emoji(txt: String) -> String:
@@ -5399,6 +5525,39 @@ func _draw_settings() -> void:
 			_add_btn("scale_slider", Rect2(track.position.x - 14, cy + 6,
 				track.size.x + 28, 40))
 	cy += 62
+	# 检查更新（只 App 版）：手动入口，结果直接显示在副标题；
+	# 已知有新版时按钮变「去下载」，按钮跟随两套按钮风格
+	if not _is_web():
+		var ur := Rect2(ix, cy, iw, 52)
+		if ur.position.y + 52 > view_top and ur.position.y < view_bot:
+			_glass_row(_clip_y(ur, view_top, view_bot), 26)
+			_settings_icon(Vector2(ix + 30, cy + 26), "restart")
+			_text_left(ix + 56, cy + 19, "检查更新", 16, CREAM)
+			var sub := "当前版本 " + APP_VERSION
+			var btn_txt := "检查更新"
+			match update_status:
+				"checking":
+					sub += " · 正在检查"
+					btn_txt = "检查中"
+				"latest":
+					sub += " · 已是最新版本"
+					btn_txt = "重新检查"
+				"failed":
+					sub += " · 检查失败，请确认网络后重试"
+					btn_txt = "重新检查"
+				"newer":
+					sub += " · 发现新版本 " + update_tag
+					btn_txt = "去下载"
+			_text_left(ix + 56, cy + 38, sub, 11,
+				Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
+			var ub := Rect2(ix + iw - 14 - 118, cy + 9, 118, 34)
+			_game_btn(ub, "primary" if update_status == "newer" else "normal",
+				press_button == "check_update")
+			_text(ub.get_center().x, ub.get_center().y, btn_txt, 14,
+				_btn_fg("primary" if update_status == "newer" else "normal"))
+			if ur.get_center().y > view_top and ur.get_center().y < view_bot:
+				_add_btn("check_update", ur)
+		cy += 62
 	# 牌桌背景：4 列网格，行数按 bg_options 数据自适应
 	var bg_h: float = m["bg_h"]
 	var br := Rect2(ix, cy, iw, bg_h)
