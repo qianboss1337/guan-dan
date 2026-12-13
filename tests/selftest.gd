@@ -179,6 +179,9 @@ func run() -> void:
 	m._activate("changelog")
 	check("更新日志打开", m.overlay == "changelog")
 	m._activate("close_overlay")
+	check("新版本判定", m._is_newer_version("V9.9.9")
+		and not m._is_newer_version(m.APP_VERSION)
+		and not m._is_newer_version("V1.0"))
 
 	m._start_game("quick")
 	m._finish_deal()

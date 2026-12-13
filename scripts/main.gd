@@ -88,6 +88,15 @@ var seen_version := ""
 var announce_show := false
 var announce_t := 0.0
 var announce_wait := -1.0
+var update_seen_tag := "" # 已提示过的新版本号，同版本只提示一次
+var update_checked := false
+var update_wait := 0.0
+var update_pending := false
+var update_show := false
+var update_t := 0.0
+var update_tag := ""
+var update_notes := ""
+var update_url := ""
 var overlay_t := 1.0
 var overlay_closing := false
 var settlement_scroll := 0.0
@@ -481,6 +490,15 @@ void fragment() {
 		elif shot_mode == "announce":
 			announce_show = true
 			announce_t = 1.0
+		elif shot_mode in ["update", "updateA", "updateB"]:
+			# 新版本提示弹窗风格截图：A国风金玉 / B现代电竞
+			set_btn_style = "esport" if shot_mode.ends_with("B") else "guofeng"
+			update_checked = true
+			update_tag = "V9.9.9"
+			update_notes = "🖼️ 加入了3套首页主题\n🛠️ 本次更新修复了一些已知bug"
+			update_url = "https://github.com/qianboss1337/guan-dan/releases/latest"
+			update_show = true
+			update_t = 1.0
 		elif shot_mode == "tribute":
 			_start_game("full")
 			_finish_deal()
@@ -1486,6 +1504,7 @@ func _load_settings() -> void:
 				"oval5", "oval6", "oval7", "oval8"]:
 			set_bg = "oval1"
 		seen_version = str(cfg.get_value("announcement", "seenVersion", ""))
+		update_seen_tag = str(cfg.get_value("update", "seenTag", ""))
 
 
 func _save_settings() -> void:
@@ -1498,6 +1517,7 @@ func _save_settings() -> void:
 	cfg.set_value("settings", "tableBg", set_bg)
 	cfg.set_value("settings", "btnStyle", set_btn_style)
 	cfg.set_value("announcement", "seenVersion", seen_version)
+	cfg.set_value("update", "seenTag", update_seen_tag)
 	cfg.save("user://settings.cfg")
 
 
@@ -2483,6 +2503,24 @@ func _activate(id: String) -> void:
 			seen_version = APP_VERSION
 			_save_settings()
 			announce_show = false
+		"update_later":
+			if sound: sound.click()
+			_haptic()
+			update_seen_tag = update_tag
+			_save_settings()
+			update_show = false
+		"update_go":
+			if sound: sound.click()
+			_haptic()
+			update_seen_tag = update_tag
+			_save_settings()
+			update_show = false
+			if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+				Engine.get_singleton("JavaScriptBridge").eval(
+					"window.location.reload();")
+			else:
+				_open_url(update_url if update_url != "" else
+					"https://github.com/qianboss1337/guan-dan/releases/latest")
 		"home":
 			if sound: sound.click()
 			_haptic()
@@ -2693,6 +2731,14 @@ func _press(pos: Vector2) -> void:
 				press_button = "announce_ok"
 				return
 		return # 公告不可点遮罩关闭
+	if update_show:
+		for b in overlay_buttons:
+			if b["id"] in ["update_later", "update_go"] \
+					and (b["rect"] as Rect2).has_point(pos):
+				press_kind = "button"
+				press_button = b["id"]
+				return
+		return # 新版本提示不可点遮罩关闭
 	if overlay != "":
 		for b in overlay_buttons:
 			if (b["rect"] as Rect2).has_point(pos):
@@ -3136,6 +3182,20 @@ func _process(delta: float) -> void:
 		_maybe_announce()
 	if quick_note != "" and time >= quick_note_until:
 		quick_note = ""
+	# 自动检测新版本：进首页后后台查一次，失败静默；有新版等公告/弹窗关闭再提示
+	if not update_checked and shot_mode == "" and launch_done \
+			and state == "home" and wp > hp:
+		update_wait += delta
+		if update_wait >= 1.5:
+			update_checked = true
+			_check_update()
+	if update_pending and not update_show and not announce_show \
+			and overlay == "" and state == "home" and wp > hp:
+		update_pending = false
+		update_show = true
+		update_t = 0.0
+	if update_show:
+		update_t = minf(1.0, update_t + delta / 0.45)
 
 
 	if not intro_done:
@@ -4839,6 +4899,8 @@ func _draw_overlay() -> void:
 		cv.modulate.a = 1.0
 	if announce_show:
 		_draw_announce()
+	if update_show:
+		_draw_update_prompt()
 	for p in particles:
 		var life: float = p["life"]
 		var max_life: float = p["max"]
@@ -4858,6 +4920,123 @@ func _draw_overlay() -> void:
 				Color(col.r, col.g, col.b, a))
 	if fx_t >= 0.0:
 		_draw_fx()
+
+
+func _version_parts(v: String) -> Array:
+	var out: Array = []
+	for part in v.trim_prefix("V").trim_prefix("v").split("."):
+		out.append(int(part))
+	return out
+
+
+func _is_newer_version(tag: String) -> bool:
+	var a := _version_parts(tag)
+	var b := _version_parts(APP_VERSION)
+	for i in range(maxi(a.size(), b.size())):
+		var x: int = a[i] if i < a.size() else 0
+		var y: int = b[i] if i < b.size() else 0
+		if x != y:
+			return x > y
+	return false
+
+
+func _check_update() -> void:
+	# 后台查 GitHub Releases 最新版；查不到/无网/限流一律静默不打扰
+	var http := HTTPRequest.new()
+	http.timeout = 8.0
+	add_child(http)
+	http.request_completed.connect(_on_update_checked.bind(http))
+	var err := http.request(
+		"https://api.github.com/repos/qianboss1337/guan-dan/releases/latest",
+		["Accept: application/vnd.github+json",
+		"User-Agent: YiQiLaiGuanDan"])
+	if err != OK:
+		http.queue_free()
+
+
+func _on_update_checked(result: int, code: int, _headers: PackedStringArray,
+		body: PackedByteArray, http: HTTPRequest) -> void:
+	http.queue_free()
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var data: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if not (data is Dictionary):
+		return
+	var tag := str(data.get("tag_name", ""))
+	if tag == "" or tag == update_seen_tag or not _is_newer_version(tag):
+		return
+	update_tag = tag
+	update_notes = str(data.get("body", "")).strip_edges()
+	update_url = str(data.get("html_url", ""))
+	update_pending = true
+
+
+func _strip_emoji(txt: String) -> String:
+	# 更新说明里的表情不可控、子集字体未必有，过滤掉防方块
+	var out := ""
+	for ch in txt:
+		var c := ch.unicode_at(0)
+		if c >= 0x1F000 or c == 0xFE0F or (c >= 0x2600 and c <= 0x27BF):
+			continue
+		out += ch
+	return out
+
+
+func _draw_update_prompt() -> void:
+	# 新版本提示弹窗跟随按钮风格：国风金玉=玉石绿金边云纹，
+	# 现代电竞=深色斜切霓虹青光边；按钮与局内同一绘制
+	cv.draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, 0.62))
+	var e := _ease_out_back(clampf(update_t, 0.0, 1.0))
+	var sc := lerpf(0.82, 1.0, e)
+	var center := Vector2(wp / 2, hp / 2)
+	cv.modulate.a = clampf(update_t * 1.8, 0.0, 1.0)
+	cv.draw_set_transform(center * s * (1.0 - sc), 0.0, Vector2(sc, sc))
+	var pw := minf(600.0, wp - 56)
+	var ph := minf(320.0, _safe_h() - 32)
+	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
+	_shadow(panel, Color(0, 0, 0, 0.65), 26, 12)
+	_info_panel(panel)
+	var esport := set_btn_style == "esport"
+	var title_c := Color(0.55, 0.95, 1.0) if esport else GOLD_LIGHT
+	var body_c := Color(0.88, 0.97, 1.0) if esport else CREAM
+	var sub_c := Color(body_c.r, body_c.g, body_c.b, 0.8)
+	_text(panel.get_center().x, panel.position.y + 46,
+		"发现新版本 " + update_tag, 25, title_c)
+	_text(panel.get_center().x, panel.position.y + 74,
+		"当前版本 " + APP_VERSION, 13.5, sub_c)
+	var ny := panel.position.y + 108
+	var shown := 0
+	for raw in update_notes.split("\n"):
+		var line := _strip_emoji(raw.strip_edges()
+			.trim_prefix("- ").trim_prefix("* ")).strip_edges()
+		if line == "" or shown >= 4:
+			continue
+		var first := true
+		for ln in _wrap(line, 15.5, pw - 130):
+			if shown >= 4:
+				break
+			if first:
+				_text(panel.position.x + 62, ny, "◆", 10, title_c)
+				first = false
+			_text_left(panel.position.x + 78, ny, ln, 15.5, body_c)
+			ny += 27
+			shown += 1
+	var go_text := "刷新页面" if OS.has_feature("web") else "去下载"
+	var bw := 150.0
+	var bh := 46.0
+	var by := panel.position.y + ph - 24 - bh
+	var later := Rect2(panel.get_center().x - bw - 14, by, bw, bh)
+	var go := Rect2(panel.get_center().x + 14, by, bw, bh)
+	_game_btn(later, "normal", press_button == "update_later")
+	_text(later.get_center().x, later.get_center().y, "稍后", 17,
+		_btn_fg("normal"))
+	_game_btn(go, "primary", press_button == "update_go")
+	_text(go.get_center().x, go.get_center().y, go_text, 17,
+		_btn_fg("primary"))
+	_add_btn("update_later", later)
+	_add_btn("update_go", go)
+	cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	cv.modulate.a = 1.0
 
 
 func _draw_announce() -> void:
