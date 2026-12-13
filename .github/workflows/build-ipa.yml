@@ -8,7 +8,7 @@ on:
 jobs:
   build-ipa:
     # 与正式版一致用 macos-26；若该镜像不可用或 Xcode 版本有问题，
-    # 改成 macos-15 即可（Godot 4.4.1 导出工程兼容 Xcode 15/16）。
+    # 改成 macos-15 即可（Godot 4.8 导出工程兼容 Xcode 15/16）。
     runs-on: macos-26
     steps:
       - name: 拉取代码
@@ -24,17 +24,17 @@ jobs:
       - name: 还原二进制素材（.b64 -> 图片/音乐/字体/图标）
         run: python3 decode_assets.py
 
-      - name: 下载 Godot 4.4.1 macOS 和 iOS 导出模板
+      - name: 下载 Godot 4.8 macOS 和 iOS 导出模板
         run: |
           set -e
-          GODOT_VERSION="4.4.1-stable"
-          curl -L -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          GODOT_VERSION="4.8-stable"
+          curl -L -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.arm64.zip"
           unzip -q godot.zip
           GODOT_BIN="Godot.app/Contents/MacOS/Godot"
           chmod +x "$GODOT_BIN"
           "$GODOT_BIN" --version
           curl -L -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
-          TPL_DIR="$HOME/Library/Application Support/Godot/export_templates/4.4.1.stable"
+          TPL_DIR="$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
           mkdir -p "$TPL_DIR"
           unzip -q -o templates.tpz 'templates/ios.zip' 'templates/version.txt' -d templates_extract
           cp templates_extract/templates/* "$TPL_DIR/"
@@ -43,9 +43,9 @@ jobs:
       - name: 编译 Battery 电量插件（arm64 静态库）
         run: |
           set -e
-          curl -L -o godot-src.tar.gz "https://github.com/godotengine/godot/archive/refs/tags/4.4.1-stable.tar.gz"
+          curl -L -o godot-src.tar.gz "https://github.com/godotengine/godot/archive/refs/tags/4.8-stable.tar.gz"
           tar xzf godot-src.tar.gz
-          SRC="godot-4.4.1-stable"
+          SRC="godot-4.8-stable"
           mkdir -p gen/core/object
           touch gen/core/disabled_classes.gen.h
           python3 -c "import sys; sys.path.insert(0, '$SRC/core/object'); import make_virtuals; make_virtuals.run(['gen/core/object/gdvirtual.gen.inc'], [], {})"
@@ -61,9 +61,9 @@ jobs:
       - name: 编译 Orientation 方向插件（arm64 静态库）
         run: |
           set -e
-          curl -L -o godot-src.tar.gz "https://github.com/godotengine/godot/archive/refs/tags/4.4.1-stable.tar.gz"
+          curl -L -o godot-src.tar.gz "https://github.com/godotengine/godot/archive/refs/tags/4.8-stable.tar.gz"
           tar xzf godot-src.tar.gz
-          SRC="godot-4.4.1-stable"
+          SRC="godot-4.8-stable"
           mkdir -p gen/core/object
           touch gen/core/disabled_classes.gen.h
           python3 -c "import sys; sys.path.insert(0, '$SRC/core/object'); import make_virtuals; make_virtuals.run(['gen/core/object/gdvirtual.gen.inc'], [], {})"
