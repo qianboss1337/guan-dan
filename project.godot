@@ -29,7 +29,7 @@ window/size/viewport_width=1917
 window/size/viewport_height=884
 window/stretch/mode="viewport"
 window/stretch/aspect="expand"
-window/handheld/orientation="sensor_landscape"
+window/handheld/orientation="reverse_landscape"
 window/ios/allow_high_refresh_rate=true
 
 [gui]
