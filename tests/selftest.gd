@@ -23,6 +23,8 @@ func run() -> void:
 	await process_frame
 	await process_frame
 	m.launch_done = true
+	m.intro_done = true
+	m.home_enter_t = 1.0
 	m.wp = 956.0
 	m.hp = 440.0
 	m.safe_m = 59.0

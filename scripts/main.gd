@@ -59,8 +59,11 @@ var set_bg := "oval1"
 
 var state := "home" # home / table
 var overlay := "" # "" / settings / changelog / rules / lan
-var launch_t := 0.0 # 启动动画 2.3s，点按跳过；截图模式跳过
-var launch_done := false
+var launch_t := 0.0 # 启动动画 2.3s，不可跳过
+var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
+var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
+var intro_done := false
+var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
 var W := 1912.0 # 物理像素
 var H := 880.0
 var s := 2.0 # px per pt
@@ -249,11 +252,18 @@ func _open_url(url: String) -> void:
 		OS.shell_open(url)
 
 
+func _init() -> void:
+	# 全程横屏：左右横屏自由翻转，不要竖屏；plist 只留左右横屏方向，
+	# Godot 标志横屏播放后直接进横屏首页
+	if not OS.has_feature("web"):
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
+
+
 func _ready() -> void:
 	Engine.max_fps = 120 # 120Hz：上限设 120 驱动 CADisplayLink preferredFrameRateRange，配合 plist CADisableMinimumFrameDurationOnPhone（0 时 iOS 只给 60）
 	rng.randomize()
 	if not OS.has_feature("web"):
-		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_PORTRAIT)
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
 	_init_status()
 	_load_settings()
 	font = load("res://assets/font.ttf")
@@ -358,9 +368,10 @@ void fragment() {
 			shot_mode = parts[0]
 			shot_path = parts[1] if parts.size() > 1 else "/tmp/shot.png"
 	if shot_mode != "":
-		launch_done = shot_mode != "launch"
-		if shot_mode == "launch":
-			launch_t = 1.6 # 启动动画中途截图：标题已显现
+		intro_done = shot_mode != "intro"
+		home_enter_t = 1.0
+		if shot_mode == "intro":
+			intro_t = 1.6 # 启动动画中段截图：牌扇已展开、标题显现
 		seen_version = APP_VERSION
 		rng.seed = 20261213
 		if shot_mode == "tableui":
@@ -2339,18 +2350,15 @@ func _overlay_panel_rect() -> Rect2:
 
 
 func _on_launch_done() -> void:
-	# 启动动画播完：自由旋转，左右横屏都能用、往哪边转翻到哪边；
-	# 竖屏时 _draw_dyn 显示旋转提示，不锁死单一方向
+	# 兼容旧调用：全程左右横屏自由翻转
 	if not OS.has_feature("web"):
-		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
 
 
 func _press(pos: Vector2) -> void:
 	_start_bgm() # 浏览器要求手势后出声
-	if not launch_done:
-		launch_done = true
-		_on_launch_done()
-		return
+	if not intro_done:
+		return # 入场动画不可跳过：播完自动进首页，期间吞掉点按
 	if state == "table" and phase == "dealing":
 		return # 发牌不可跳过：吞掉全部点按（DealCanvasView.hitTest）
 	press_pos = pos
@@ -2360,8 +2368,6 @@ func _press(pos: Vector2) -> void:
 	press_card_idx = -1
 	press_kind = "blank"
 	press_button = ""
-	if hp > wp:
-		return
 	if announce_show:
 		for b in overlay_buttons:
 			if b["id"] == "announce_ok" and (b["rect"] as Rect2).has_point(pos):
@@ -2717,10 +2723,8 @@ func _process(delta: float) -> void:
 	var vp := get_viewport_rect().size
 	W = vp.x
 	H = vp.y
-	if W >= H:
-		s = minf(W / 956.0, H / 440.0)
-	else:
-		s = minf(W / 440.0, H / 956.0)
+	# 全程横屏布局：竖屏窗口（网页版）也按横屏 956 宽缩放居中显示，不出旋转提示页
+	s = minf(W / 956.0, H / 440.0) if W >= H else W / 956.0
 	wp = W / s
 	hp = H / s
 	safe_m = 0.0
@@ -2772,12 +2776,19 @@ func _process(delta: float) -> void:
 	if quick_note != "" and time >= quick_note_until:
 		quick_note = ""
 
-	if not launch_done:
-		launch_t += delta
-		if launch_t >= 2.3:
-			launch_done = true
-			_on_launch_done()
 
+	if not intro_done:
+		intro_t += delta
+		if intro_t >= 2.3:
+			intro_done = true
+			home_enter_t = 0.0
+	elif home_enter_t < 1.0:
+		home_enter_t = minf(1.0, home_enter_t + delta / 0.45)
+	# 首页元素顺滑入场：静态层淡入上浮（入场动画淡出时同步显现）
+	if bg_rect:
+		var he := 1.0 - pow(1.0 - home_enter_t, 3.0)
+		bg_rect.modulate.a = he if intro_done else 0.0
+		bg_rect.position.y = (1.0 - he) * 26.0
 	for i in range(particles.size() - 1, -1, -1):
 		var p: Dictionary = particles[i]
 		p["life"] = float(p["life"]) + delta
@@ -2946,7 +2957,7 @@ func _overlay_signature() -> String:
 
 
 func _dyn_active() -> bool:
-	if hp > wp or not launch_done:
+	if hp > wp:
 		return true
 	if state == "home":
 		return overlay == "" or drag_card >= 0 or set_fps
@@ -3048,9 +3059,7 @@ func _draw_layer(layer: int, node: CanvasItem) -> void:
 		_draw_dyn()
 		return
 	buttons.clear()
-	if hp > wp:
-		pass # 竖屏旋转提示在动态层（手机图标动画）
-	elif state == "home":
+	if state == "home":
 		_draw_home()
 	else:
 		_draw_table()
@@ -3061,11 +3070,9 @@ func _draw_layer(layer: int, node: CanvasItem) -> void:
 
 func _draw_dyn() -> void:
 	# 动态层：每帧只重绘动画元素，静态画面在 bg 层保留
-	if not launch_done:
-		_draw_launch() # 竖屏先播启动动画（正式版顺序）
-		return
-	if hp > wp:
-		_draw_rotate()
+	if not intro_done:
+		launch_t = intro_t
+		_draw_launch()
 		return
 	if state == "home":
 		_draw_float_cards()
@@ -3399,8 +3406,57 @@ func _draw_status_bar() -> void:
 		_rrect(fr, Color(0, 0, 0, 0.45), Color(0, 0, 0, 0), 0, 11)
 		_text(fr.get_center().x, fr.get_center().y, ft, 12, GOLD_LIGHT)
 
+func _draw_intro() -> void:
+	# 横屏入场动画（约1.2s）：深蓝底 + 牌扇展开 + 标题金字浮现 + 金色粒子上浮，
+	# 最后0.25s整体淡出露出首页；不可跳过
+	var t := intro_t
+	var fade := 1.0 - clampf((t - 0.95) / 0.25, 0.0, 1.0)
+	_grad_rect(Rect2(0, 0, wp, hp), Color(NAVY_LIGHT.r, NAVY_LIGHT.g, NAVY_LIGHT.b, fade),
+		Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, fade), 0)
+	if glow_tex:
+		var rx := maxf(wp, hp) * 0.55
+		cv.draw_texture_rect(glow_tex, R(wp / 2 - rx, hp / 2 - rx * 0.62,
+			rx * 2, rx * 1.24), false, Color(1, 1, 1, fade))
+	# 金色粒子：确定性伪随机，缓缓上浮闪烁
+	for i in 70:
+		var seed := float(i * 37 % 101) / 101.0
+		var seed2 := float(i * 53 % 97) / 97.0
+		var px := wp * (0.06 + 0.88 * seed)
+		var py := hp * (1.05 - fmod(seed2 + t * (0.10 + seed * 0.08), 1.1))
+		var tw := 0.35 + 0.65 * absf(sin(t * 2.4 + seed * 20.0))
+		var pr := (1.2 + seed2 * 2.2) * s
+		cv.draw_circle(Vector2(px * s, py * s), pr,
+			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.55 * tw * fade))
+	# 牌扇展开：7张从中心叠放扇形展开上浮
+	var fan := [["小王", ""], ["A", "♠"], ["K", "♥"], ["Q", "♦"],
+		["J", "♣"], ["10", "♥"], ["大王", ""]]
+	var cw := minf(92.0, wp * 0.105)
+	var ch := cw * 1.42
+	var fan_y := hp * 0.40
+	for i in fan.size():
+		var spread := float(i - 3)
+		var pp := clampf((t - 0.05 - i * 0.045) / 0.55, 0.0, 1.0)
+		pp = 1.0 - pow(1.0 - pp, 3.0)
+		var center := Vector2(wp / 2 + spread * cw * 0.62 * pp,
+			fan_y + spread * spread * 3.4 + (1 - pp) * 70)
+		cv.draw_set_transform(center * s, deg_to_rad(spread * 13 * pp),
+			Vector2.ONE * (0.6 + 0.4 * pp))
+		_draw_card(Rect2(-cw / 2, -ch / 2, cw, ch), fan[i][0], fan[i][1],
+			clampf((t - 0.05 - i * 0.045) / 0.25, 0.0, 1.0) * fade, fan[i][1] == "",
+			false, false)
+		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	# 标题金字浮现：上浮 + 淡入 + 金色光晕
+	var ta := clampf((t - 0.45) / 0.4, 0.0, 1.0)
+	var rise := (1.0 - ta) * 18.0
+	_text_shadow(wp / 2, fan_y + ch * 0.5 + 56 - rise, "一起来掼蛋", 54,
+		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, ta * fade),
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.45 * ta * fade), 6)
+	_text(wp / 2, fan_y + ch * 0.5 + 94 - rise, "◆ 两副牌 · 逢人配 · 升级打 A ◆", 14,
+		Color(CREAM.r, CREAM.g, CREAM.b, 0.85 * clampf((t - 0.65) / 0.35, 0, 1) * fade))
+
+
 func _draw_launch() -> void:
-	# LaunchView 约2.3s：扇形牌 + 标题 + 副标题 + 点按跳过 + 版本
+	# LaunchView 约2.3s：扇形牌 + 标题 + 副标题 + 版本（横屏布局）
 	_draw_home_bg()
 	var t := launch_t
 	var fan := [["小王", ""], ["A", "♠"], ["K", "♥"], ["Q", "♦"],
@@ -3426,8 +3482,6 @@ func _draw_launch() -> void:
 		Color(0, 0, 0, 0.6 * ta), 3)
 	_text(wp / 2, fan_y + ch * 0.5 + 98, "◆ 两副牌 · 逢人配 · 升级打 A ◆", 14,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85 * clampf((t - 1.05) / 0.45, 0, 1)))
-	_text(wp / 2, _safe_h() - 34, "点按跳过", 12,
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.45 * clampf((t - 0.9) / 0.5, 0, 1)))
 	_text(wp / 2, _safe_h() - 16, APP_VERSION, 13,
 		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b,
 			0.85 * clampf((t - 1.2) / 0.5, 0, 1)))
