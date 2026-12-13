@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="icon.svg" width="160" alt="一起来掼蛋图标">
+  <img src="docs/screenshots/icon.png" width="128" alt="一起来掼蛋图标">
 </p>
 
 <h1 align="center">一起来掼蛋</h1>
