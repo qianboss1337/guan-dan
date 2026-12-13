@@ -27,23 +27,23 @@ jobs:
       - name: 还原二进制素材（.b64 -> 图片/音乐/字体）
         run: python3 decode_assets.py
 
-      - name: 下载 Godot 4.4.1 和 Web 导出模板
+      - name: 下载 Godot 4.8 和 Web 导出模板
         run: |
           set -e
-          GODOT_VERSION="4.4.1-stable"
+          GODOT_VERSION="4.8-stable"
           curl -L -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
           unzip -q godot.zip
           chmod +x Godot_v${GODOT_VERSION}_linux.x86_64
           curl -L -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
-          mkdir -p ~/.local/share/godot/export_templates/4.4.1.stable
+          mkdir -p ~/.local/share/godot/export_templates/4.8.stable
           unzip -q -o templates.tpz 'templates/web_*' 'templates/version.txt' -d templates_extract
-          cp templates_extract/templates/* ~/.local/share/godot/export_templates/4.4.1.stable/
-          ls ~/.local/share/godot/export_templates/4.4.1.stable/
+          cp templates_extract/templates/* ~/.local/share/godot/export_templates/4.8.stable/
+          ls ~/.local/share/godot/export_templates/4.8.stable/
 
       - name: 导入资源并导出 Web 版
         run: |
           set -e
-          GODOT=./Godot_v4.4.1-stable_linux.x86_64
+          GODOT=./Godot_v4.8-stable_linux.x86_64
           $GODOT --headless --path . --import || true
           mkdir -p build
           $GODOT --headless --path . --export-release "Web" build/index.html
