@@ -267,7 +267,7 @@ func run() -> void:
 
 	# 方向 reverse_landscape 固定左横屏（定版）
 	check("方向固定左 reverse_landscape", ProjectSettings.get_setting("display/window/handheld/orientation") == "reverse_landscape")
-	check("方向插件禁用且 plist 只左", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=false")
+	check("方向插件已删且 plist 只左", not FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation")
 		and not FileAccess.get_file_as_string("res://export_presets.cfg").contains("UIInterfaceOrientationLandscapeLeft")
 		and FileAccess.get_file_as_string("res://export_presets.cfg").contains("UIInterfaceOrientationLandscapeRight"))
 	check("无方向二次处理", not FileAccess.get_file_as_string("res://scripts/main.gd").contains("request_landscape")
