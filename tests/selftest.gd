@@ -265,9 +265,13 @@ func run() -> void:
 	m._activate("home")
 	check("回首页", m.state == "home")
 
-	# 方向自由翻：sensor_landscape 双向，plist 初始左，方向插件禁用防强制翻转
+	# 方向与正式版一致：sensor_landscape 双向，插件启用，动画结束单次请求双向横屏
 	check("自由翻sensor_landscape", ProjectSettings.get_setting("display/window/handheld/orientation") == "sensor_landscape")
-	check("方向插件禁用", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=false"))
+	check("方向插件启用", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=true"))
+	check("动画结束请求双向横屏", FileAccess.get_file_as_string("res://scripts/main.gd").contains("o.request_landscape()")
+		and FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_ios.mm").contains("UIInterfaceOrientationMaskLandscape]")
+		and not FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_ios.mm").contains("MaskLandscapeRight")
+		and FileAccess.get_file_as_string("res://ios/plugins/orientation/orientation_plugin.cpp").contains("初始化不干预方向"))
 
 	print("SELFTEST_DONE total=", total, " fails=", fails)
 	quit(1 if fails > 0 else 0)

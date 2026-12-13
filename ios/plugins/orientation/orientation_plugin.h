@@ -12,6 +12,7 @@ protected:
 
 public:
 	static OrientationPlugin *get_singleton();
+	void request_landscape();
 	void force_landscape_right();
 	void lock_landscape_right();
 	void unlock_orientation();
