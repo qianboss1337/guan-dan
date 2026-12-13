@@ -58,7 +58,7 @@ var set_scale := 100.0
 var set_bg := "oval1"
 
 var state := "home" # home / table
-var overlay := "" # "" / settings / changelog / rules / lan
+var overlay := "" # "" / settings / changelog / rules / lan / licenses
 var launch_t := 0.0 # 启动动画 2.3s，不可跳过
 var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
 var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
@@ -206,6 +206,7 @@ var scroll_last_y := 0.0
 var settings_scroll := 0.0
 var rules_scroll := 0.0
 var changelog_scroll := 0.0
+var licenses_scroll := 0.0
 
 var frost: ColorRect
 var bg_node: LayerDraw
@@ -400,6 +401,10 @@ void fragment() {
 			overlay = "settings"
 			overlay_t = 1.0
 			settings_scroll = 0.0 if shot_mode == "settings0" else 99999.0
+		elif shot_mode in ["licenses", "licensesbottom"]:
+			overlay = "licenses"
+			overlay_t = 1.0
+			licenses_scroll = 99999.0 if shot_mode == "licensesbottom" else 0.0
 		elif shot_mode == "changelog":
 			overlay = "changelog"
 			overlay_t = 1.0
@@ -791,7 +796,7 @@ func _settings_metrics() -> Dictionary:
 	var rows_n := int(ceil(float(bg_options.size()) / 4.0))
 	var grid_h := cell_h * rows_n + 8.0 * maxf(0.0, rows_n - 1.0)
 	var bg_h := 12.0 + 32.0 + 8.0 + grid_h + 12.0
-	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0
+	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0 + 10.0 + 52.0
 	var view_h := panel.size.y - 120.0
 	return {"panel": panel, "iw": iw, "col_w": col_w, "thumb_h": thumb_h,
 		"cell_h": cell_h, "grid_h": grid_h, "bg_h": bg_h,
@@ -2165,6 +2170,17 @@ func _activate(id: String) -> void:
 			_haptic()
 			_open_overlay("changelog")
 			changelog_scroll = 0.0
+		"licenses":
+			if sound: sound.click()
+			_haptic()
+			_open_overlay("licenses")
+			licenses_scroll = 0.0
+		"licenses_back":
+			if sound: sound.click()
+			_haptic()
+			overlay = "settings"
+			overlay_t = 1.0
+			overlay_closing = false
 		"close_overlay":
 			if sound: sound.click()
 			_haptic()
@@ -2322,6 +2338,10 @@ func _scroll_overlay(dy: float) -> void:
 			var view_h := _safe_h() - 36 - 62 - 78
 			rules_scroll = clampf(rules_scroll + dy, 0,
 				maxf(0.0, _rules_content_h() - view_h))
+		"licenses":
+			var view_h2 := _safe_h() - 36 - 62 - 78
+			licenses_scroll = clampf(licenses_scroll + dy, 0,
+				maxf(0.0, _licenses_content_h() - view_h2))
 		"changelog":
 			changelog_scroll = 0.0
 
@@ -2330,7 +2350,7 @@ func _overlay_panel_rect() -> Rect2:
 	match overlay:
 		"settings":
 			return _settings_panel()
-		"rules":
+		"rules", "licenses":
 			var pw := minf(720.0, wp - 48)
 			var ph := _safe_h() - 36
 			return Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
@@ -2949,7 +2969,7 @@ func _bg_signature() -> String:
 
 func _overlay_signature() -> String:
 	return str([int(W), int(H), overlay, int(settings_scroll),
-		int(rules_scroll), int(changelog_scroll), set_bgm, set_sfx,
+		int(rules_scroll), int(changelog_scroll), int(licenses_scroll), set_bgm, set_sfx,
 		set_vib, set_fps, set_scale, set_bg, card_tex_ready,
 		int(overlay_t * 20), overlay_closing, announce_show,
 		int(announce_t * 20), phase, int(settlement_scroll),
@@ -4348,6 +4368,8 @@ func _draw_overlay() -> void:
 				_draw_settings()
 			"rules":
 				_draw_rules()
+			"licenses":
+				_draw_licenses()
 			"changelog":
 				_draw_changelog()
 			"lan":
@@ -4707,6 +4729,18 @@ func _draw_settings() -> void:
 			_text(panel.get_center().x, cy + 8, ln, 12,
 				Color(CREAM.r, CREAM.g, CREAM.b, 0.65))
 		cy += 15
+	cy += 10
+	var lr := Rect2(ix, cy, iw, 52)
+	if lr.position.y + 52 > view_top and lr.position.y < view_bot:
+		_glass_row(_clip_y(lr, view_top, view_bot), 26)
+		_settings_icon(Vector2(ix + 30, cy + 26), "doc")
+		_text_left(ix + 56, cy + 19, "开源许可", 16, CREAM)
+		_text_left(ix + 56, cy + 38, "Godot Engine · Noto 字体声明", 11,
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
+		_text(ix + iw - 28, cy + 26, ">", 20, GOLD_LIGHT)
+		if lr.get_center().y > view_top and lr.get_center().y < view_bot:
+			_add_btn("licenses", lr)
+	cy += 52
 	# 视口上下裁切遮罩（面板底色近似），再画边框/标题/关闭
 	cv.draw_rect(R(panel.position.x + 3, panel.position.y + 3,
 		panel.size.x - 6, view_top - panel.position.y - 3),
@@ -4829,6 +4863,117 @@ func _draw_rules() -> void:
 	_text(br.get_center().x, br.get_center().y, "知道了", 17,
 		Color(0.25, 0.15, 0.0))
 	_add_btn("close_overlay", br)
+
+
+func _licenses_sections() -> Array:
+	return [
+		["Godot Engine", "MIT License", [
+			"This game uses Godot Engine, available under the following license:",
+			"Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.",
+			"Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:",
+			"The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.",
+			"THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+			"Godot Engine 内含第三方组件，相关声明见 godotengine.org/license。",
+		]],
+		["Noto Sans CJK SC", "SIL Open Font License 1.1", [
+			"Copyright (c) 2014-2021 Adobe (http://www.adobe.com/).",
+			"This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+			"可免费使用、研究、复制、合并、嵌入、修改、再分发及销售字体软件的修改或未修改副本；字体软件及其组成部分不得单独出售，随软件再分发或销售时，每份副本须包含版权声明与本许可。",
+			"修改版不得在未经版权持有人书面许可时使用保留字体名称（如有），也不得使用作者或版权持有人名称推广修改版。字体软件按原样提供，不附带任何明示或默示担保。",
+			"游戏内为字体子集版本，仍遵循上述许可。完整文本：http://scripts.sil.org/OFL",
+		]],
+		["Noto Color Emoji", "SIL Open Font License 1.1", [
+			"Copyright 2022 Google Inc.",
+			"This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+			"可免费使用、研究、复制、合并、嵌入、修改、再分发及销售字体软件的修改或未修改副本；字体软件及其组成部分不得单独出售，随软件再分发或销售时，每份副本须包含版权声明与本许可。",
+			"修改版不得在未经版权持有人书面许可时使用保留字体名称（如有），也不得使用作者或版权持有人名称推广修改版。字体软件按原样提供，不附带任何明示或默示担保。",
+			"游戏内为字体子集版本，仍遵循上述许可。完整文本：http://scripts.sil.org/OFL",
+		]],
+	]
+
+
+func _wrap_words(txt: String, size: float, max_w: float) -> Array:
+	# 英文按词换行，避免许可长句把单词从中间截断；无空格长串退回逐字
+	var lines: Array = []
+	var cur := ""
+	for word in txt.split(" "):
+		var trial := word if cur == "" else cur + " " + word
+		if _text_w(trial, size) <= max_w or cur == "":
+			cur = trial
+		else:
+			lines.append(cur)
+			cur = word
+	if cur != "":
+		lines.append(cur)
+	var out: Array = []
+	for ln in lines:
+		if _text_w(ln, size) <= max_w:
+			out.append(ln)
+		else:
+			out.append_array(_wrap(ln, size, max_w))
+	return out
+
+
+func _licenses_content_h() -> float:
+	var pw := minf(720.0, wp - 48)
+	var total := 28.0
+	for sec in _licenses_sections():
+		total += 26.0
+		for para in sec[2]:
+			total += _wrap_words(para, 13.5, pw - 64).size() * 19.0 + 8.0
+		total += 14.0
+	return total
+
+
+func _draw_licenses() -> void:
+	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.55))
+	var pw := minf(720.0, wp - 48)
+	var ph := _safe_h() - 36
+	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
+	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 22)
+	var view_top := panel.position.y + 54
+	var view_bot := panel.position.y + ph - 72
+	var max_scroll := maxf(0.0, _licenses_content_h() - (view_bot - view_top - 8))
+	licenses_scroll = clampf(licenses_scroll, 0.0, max_scroll)
+	var y := view_top + 8 - licenses_scroll
+	if y > view_top - 10 and y < view_bot:
+		_text_left(panel.position.x + 32, y,
+			"本游戏使用以下开源软件与字体，感谢开源社区。", 13.5,
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.75))
+	y += 28
+	for sec in _licenses_sections():
+		if y > view_top - 12 and y < view_bot:
+			cv.draw_circle(P(panel.position.x + 37, y), 15 * s,
+				Color(GOLD.r, GOLD.g, GOLD.b, 0.16))
+			cv.draw_arc(P(panel.position.x + 37, y), 15 * s, 0, TAU, 36,
+				Color(GOLD.r, GOLD.g, GOLD.b, 0.5), 1.0 * s, true)
+			_icon("doc", Vector2(panel.position.x + 37, y), 15, GOLD_LIGHT)
+			_text_left(panel.position.x + 61, y, sec[0], 18, GOLD_LIGHT)
+			_text_left(panel.position.x + 61 + _text_w(sec[0], 18) + 12, y,
+				sec[1], 12, Color(CREAM.r, CREAM.g, CREAM.b, 0.65))
+		y += 26
+		for para in sec[2]:
+			for ln in _wrap_words(para, 13.5, pw - 64):
+				if y > view_top - 8 and y < view_bot:
+					_text_left(panel.position.x + 32, y, ln, 13.5,
+						Color(CREAM.r, CREAM.g, CREAM.b, 0.92))
+				y += 19
+			y += 8
+		y += 14
+	# 上下遮罩裁切滚动内容，再画边框/标题/返回按钮
+	cv.draw_rect(R(panel.position.x + 3, panel.position.y + 3,
+		panel.size.x - 6, view_top - panel.position.y - 3), NAVY_DEEP)
+	cv.draw_rect(R(panel.position.x + 3, view_bot,
+		panel.size.x - 6, panel.position.y + panel.size.y - view_bot - 3),
+		NAVY_DEEP)
+	_rrect(panel, Color(0, 0, 0, 0), GOLD, 1.8, 22)
+	_panel_header(panel, "开源许可")
+	var btn_w := 54 * 2 + _text_w("返回设置", 17)
+	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 16 - 46, btn_w, 46)
+	_navy_gold_btn(br, true)
+	_text(br.get_center().x, br.get_center().y, "返回设置", 17,
+		Color(0.25, 0.15, 0.0))
+	_add_btn("licenses_back", br)
 
 
 func _draw_changelog() -> void:

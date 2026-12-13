@@ -154,6 +154,14 @@ func run() -> void:
 	m._save_settings()
 	m._activate("settings")
 	check("设置页打开", m.overlay == "settings")
+	m._activate("licenses")
+	check("开源许可页打开且可滚动", m.overlay == "licenses"
+		and m._licenses_content_h() > 300.0
+		and m._licenses_sections().size() == 3)
+	m._scroll_overlay(120)
+	check("开源许可页滚动", m.licenses_scroll > 0.0)
+	m._activate("licenses_back")
+	check("开源许可返回设置", m.overlay == "settings")
 	m._activate("close_overlay")
 	m._activate("rules")
 	check("规则页打开", m.overlay == "rules")
