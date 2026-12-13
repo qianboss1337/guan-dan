@@ -58,24 +58,6 @@ jobs:
           ls -lh "$PLUGIN/libbattery.a"
           rm -rf "$SRC" gen godot-src.tar.gz
 
-      - name: 编译 Orientation 方向插件（arm64 静态库）
-        run: |
-          set -e
-          curl -L -o godot-src.tar.gz "https://github.com/godotengine/godot/archive/refs/tags/4.8-stable.tar.gz"
-          tar xzf godot-src.tar.gz
-          SRC="godot-4.8-stable"
-          mkdir -p gen/core/object gen/core/extension
-          touch gen/core/disabled_classes.gen.h; python3 -c "import sys; sys.path.insert(0, '$SRC'); sys.path.insert(0, '$SRC/core/extension'); import make_interface_header; make_interface_header.run(['gen/core/extension/gdextension_interface.gen.h'], ['$SRC/core/extension/gdextension_interface.json'], {})"
-          python3 -c "import sys; sys.path.insert(0, '$SRC/core/object'); import make_virtuals; make_virtuals.run(['gen/core/object/gdvirtual.gen.inc'], [], {})"
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          PLUGIN="ios/plugins/orientation"
-          CXX="clang++ -arch arm64 -isysroot $SDK -miphoneos-version-min=16.0 -std=c++17 -O2 -Igen -I$SRC -I$SRC/platform/ios -I$PLUGIN"
-          $CXX -c "$PLUGIN/orientation_plugin.cpp" -o /tmp/orientation_plugin.o
-          $CXX -fobjc-arc -c "$PLUGIN/orientation_ios.mm" -o /tmp/orientation_ios.o
-          ar rcs "$PLUGIN/liborientation.a" /tmp/orientation_plugin.o /tmp/orientation_ios.o
-          ls -lh "$PLUGIN/liborientation.a"
-          rm -rf "$SRC" gen godot-src.tar.gz
-
       - name: 导入资源并导出 iOS Xcode 工程
         run: |
           set -e
