@@ -243,6 +243,12 @@ func _is_web() -> bool:
 	return OS.has_feature("web") or shot_web
 
 
+func _web_portrait() -> bool:
+	# 网页版只能横屏：竖屏窗口显示旋转提示页，转横屏后正常进游戏。
+	# App 版全程横屏锁定，不走这条。
+	return _is_web() and W < H
+
+
 func _open_url(url: String) -> void:
 	# 网页版 OS.shell_open 走 window.open，但 Godot 输入事件经主循环队列
 	# 分发、不在浏览器点击手势调用栈内，新标签会被弹窗拦截器挡掉。
@@ -512,6 +518,10 @@ void fragment() {
 		elif shot_mode == "homeweb":
 			# 网页版首页截图：无局域网联机入口，显示下载 App 提示横幅
 			shot_web = true
+		elif shot_mode == "rotateweb":
+			# 网页版竖屏截图：旋转提示页（配合竖屏 --resolution）
+			shot_web = true
+			time = 0.55 # 手机图标转到一半的角度
 		elif shot_mode == "apptip":
 			# 网页版下载 App 说明面板截图
 			shot_web = true
@@ -2568,6 +2578,8 @@ func _spawn_sparks(origin: Vector2, n: int) -> void:
 # ---------------- 输入 ----------------
 
 func _gui_input(event: InputEvent) -> void:
+	if _web_portrait():
+		return # 竖屏旋转提示页：不响应任何点按，转横屏后恢复
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			_scroll_overlay(-46)
@@ -3000,12 +3012,20 @@ func _process(delta: float) -> void:
 	var vp := get_viewport_rect().size
 	W = vp.x
 	H = vp.y
-	# 全程横屏布局：竖屏窗口（网页版）也按横屏 956 宽缩放居中显示，不出旋转提示页
-	s = minf(W / 956.0, H / 440.0) if W >= H else W / 956.0
-	wp = W / s
-	hp = H / s
-	safe_m = 0.0
-	safe_b = 0.0
+	if _web_portrait():
+		# 网页版竖屏：旋转提示页按 440pt 逻辑宽布局
+		s = W / 440.0
+		wp = 440.0
+		hp = H / s
+		safe_m = 0.0
+		safe_b = 0.0
+	else:
+		# 横屏布局与原来一致（网页版/App 版都不动）
+		s = minf(W / 956.0, H / 440.0) if W >= H else W / 956.0
+		wp = W / s
+		hp = H / s
+		safe_m = 0.0
+		safe_b = 0.0
 	if wp > hp:
 		var sa := DisplayServer.get_display_safe_area()
 		var win := DisplayServer.window_get_size()
@@ -3022,6 +3042,41 @@ func _process(delta: float) -> void:
 		# 截图同角度对照：模拟 Hayden iPhone 16 Pro Max 安全区
 		safe_m = 59.0
 		safe_b = 21.0
+	if _web_portrait():
+		# 竖屏只显示旋转提示页：冻结游戏逻辑与倒计时，转横屏自动恢复
+		if frost:
+			frost.visible = false
+		_layout_lan_inputs()
+		if shot_mode != "" and shot_t > 0.0:
+			shot_t -= delta
+			if shot_t <= 0.0:
+				await RenderingServer.frame_post_draw
+				var img := get_viewport().get_texture().get_image()
+				img.save_png(shot_path)
+				print("SHOT_SAVED ", shot_path, " ", img.get_size())
+				get_tree().quit()
+		if bg_viewport and bg_viewport.size != Vector2i(int(W), int(H)):
+			bg_viewport.size = Vector2i(int(W), int(H))
+			bg_sig = ""
+		if bg_rect:
+			bg_rect.position = Vector2.ZERO
+			bg_rect.modulate.a = 1.0
+		if dyn_node:
+			dyn_node.position = Vector2.ZERO
+		var psig := _bg_signature()
+		if psig != bg_sig:
+			bg_sig = psig
+			if bg_node:
+				bg_node.queue_redraw()
+			if bg_viewport:
+				bg_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		if dyn_node:
+			dyn_node.queue_redraw() # 手机旋转动画每帧重绘
+		var posig := _overlay_signature()
+		if overlay_node and posig != overlay_sig:
+			overlay_sig = posig
+			overlay_node.queue_redraw()
+		return
 	if sel_lift.size() != hand.size():
 		sel_lift.resize(hand.size())
 		for i in sel_lift.size():
@@ -3329,13 +3384,21 @@ func _draw_layer(layer: int, node: CanvasItem) -> void:
 		return
 	if layer == 1:
 		overlay_buttons.clear()
-		_draw_overlay()
+		if not _web_portrait():
+			_draw_overlay()
 		return
 	if layer == 2:
 		dyn_buttons.clear()
-		_draw_dyn()
+		if _web_portrait():
+			_draw_rotate()
+		else:
+			_draw_dyn()
 		return
 	buttons.clear()
+	if _web_portrait():
+		# 静态层只铺深蓝渐变底，旋转提示卡片在动态层（手机图标动画）
+		_grad_rect(Rect2(0, 0, wp, hp), NAVY_LIGHT, NAVY_DEEP, 0)
+		return
 	if state == "home":
 		_draw_home()
 	else:
@@ -3761,7 +3824,7 @@ func _draw_launch() -> void:
 
 
 func _draw_rotate() -> void:
-	# RotateHintView：渐变底 + 卡片 padding36 圆角24 + 手机往左旋转
+	# 网页版竖屏旋转提示页：渐变底 + 卡片 padding36 圆角24 + 手机往左旋转动画
 	_grad_rect(Rect2(0, 0, wp, hp), NAVY_LIGHT, NAVY_DEEP, 0)
 	var card_w := wp - 72
 	var card_h := 340.0
@@ -3778,7 +3841,7 @@ func _draw_rotate() -> void:
 	_text(wp / 2, y, "请旋转手机横屏游玩", 26, GOLD_LIGHT)
 	_text(wp / 2, y + 34, "一起来掼蛋 · 横屏牌桌更宽敞", 15,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.8))
-	var hint := "若旋转手机没反应，请从屏幕右上角下滑打开控制中心，关闭「方向锁定」后再旋转"
+	var hint := "若旋转手机没反应，请关闭系统「方向锁定」后再旋转"
 	var lines := _wrap(hint, 13.5, card_w - 72)
 	for i in lines.size():
 		_text(wp / 2, y + 66 + i * 20, lines[i], 13.5,
