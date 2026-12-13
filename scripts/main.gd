@@ -83,7 +83,7 @@ var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
 var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
 var intro_done := false
 var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
-# 方向：sensor_landscape 双向自由翻，插件启动单次请求初始左，无二次处理。
+# 方向：sensor_landscape 双向自由翻，plist 初始 LandscapeRight（岛在左），无插件无二次处理。
 var W := 1912.0 # 物理像素
 var H := 880.0
 var s := 2.0 # px per pt

@@ -265,8 +265,9 @@ func run() -> void:
 	m._activate("home")
 	check("回首页", m.state == "home")
 
-	# 方向自由翻：sensor_landscape 双向，插件单次请求初始左
+	# 方向自由翻：sensor_landscape 双向，plist 初始左，方向插件禁用防强制翻转
 	check("自由翻sensor_landscape", ProjectSettings.get_setting("display/window/handheld/orientation") == "sensor_landscape")
+	check("方向插件禁用", FileAccess.get_file_as_string("res://export_presets.cfg").contains("plugins/Orientation=false"))
 
 	print("SELFTEST_DONE total=", total, " fails=", fails)
 	quit(1 if fails > 0 else 0)
