@@ -193,15 +193,11 @@ func is_bgm_playing() -> bool:
 
 
 ## 音效与人物语音总开关（同 iOS settings.sfx 一并管语音）。
-## 关时清语音队列并停当前句，设置页拨动立即生效。
+## 关时只清排队句，当前句播完为止（照 iOS）；新句不再入队。
 func set_sfx(on: bool) -> void:
 	sfx_on = on
 	if not on:
 		_voice_queue.clear()
-		_voice_gen += 1
-		_voice_playing = false
-		if _voice_player != null and _voice_player.playing:
-			_voice_player.stop()
 
 
 func set_vib(on: bool) -> void:

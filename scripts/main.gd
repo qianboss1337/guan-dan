@@ -38,11 +38,10 @@ var tex_joker_small: Texture2D
 var tex_avatars: Array = [] # 座位 0你 1左 2对 3右（iOS 座位序）
 var tex_bgs: Dictionary = {}
 var bg_options := [
-	["square1", "方桌·深蓝金边"], ["square2", "方桌·翡翠茶馆"],
-	["square3", "方桌·中国红"], ["square4", "方桌·紫色星空"],
-	["oval1", "椭圆·深蓝金边"], ["oval2", "椭圆·翡翠茶馆"],
-	["oval3", "椭圆·中国红"], ["oval4", "椭圆·紫色星空"],
-	["classic", "经典深蓝"],
+	["oval1", "皇家深蓝"], ["oval2", "翡翠竹韵"],
+	["oval3", "朱砂祥云"], ["oval4", "紫夜星河"],
+	["oval5", "黑金曜石"], ["oval6", "青花瓷韵"],
+	["oval7", "丝绒酒红"], ["oval8", "深海听涛"],
 ]
 var sound: Node # GuandanSound
 var tex_avatar_options: Dictionary = {}
@@ -53,7 +52,7 @@ var set_sfx := true
 var set_vib := true
 var set_fps := false
 var set_scale := 100.0
-var set_bg := "square1"
+var set_bg := "oval1"
 
 var state := "home" # home / table
 var overlay := "" # "" / settings / changelog / rules / lan
@@ -69,6 +68,18 @@ var buttons: Array = []
 var particles: Array = [] # 金色粒子（漂浮牌拖动/特效）
 var rng := RandomNumberGenerator.new()
 var fps_value := 60
+var fps_smooth := 60.0
+var safe_m := 0.0 # 安全区左右对称边距 pt
+var seen_version := ""
+var announce_show := false
+var announce_t := 0.0
+var announce_wait := -1.0
+var overlay_t := 1.0
+var overlay_closing := false
+var settlement_scroll := 0.0
+var quick_note := ""
+var quick_note_until := 0.0
+var sel_lift: Array = []
 
 # 首页漂浮牌
 var float_cards: Array = []
@@ -103,6 +114,8 @@ var first_mark_seat := 0
 var fx_t := -1.0 # 牌型特效计时
 var fx_text := ""
 var fx_count := 4
+var fx_kind := ""
+var fx_suit := ""
 var fx_origin := Vector2.ZERO
 var peek := false # 按住空白透明化
 # ---- 全量迁移游戏状态（对照 GameState.swift）----
@@ -140,10 +153,11 @@ var urge_turn := -1
 var sf_cycle_suit := ""
 var sf_cycle_idx := 0
 var sf_cycle_sig := ""
-var deal_sound_step := -1
+var deal_prev_t := 0.0 # 发牌音效/计数调度：上一帧 deal_t，跨时刻触发
 var press_group_col := -1
 var press_card_idx := -1
 var press_group_was_all := false
+var press_group_visited: Dictionary = {}
 var press_long_done := false
 var suit_avail_cache: Dictionary = {}
 var suit_avail_sig := ""
@@ -186,6 +200,7 @@ var cv: CanvasItem
 var shot_mode := ""
 var shot_path := ""
 var shot_t := -1.0
+var shot_freeze := false # 截图模式冻结发牌时钟，截中途时刻
 
 
 func _ready() -> void:
@@ -209,9 +224,8 @@ func _ready() -> void:
 	tex_avatars = [tex_avatar_options["self"], tex_avatar_options["male1"],
 		tex_avatar_options["male2"], tex_avatar_options["female1"]]
 	for o in bg_options:
-		if o[0] != "classic":
-			var fname: String = "TableBg" + o[0].capitalize().replace(" ", "") + ".jpg"
-			tex_bgs[o[0]] = load("res://assets/" + fname)
+		var fname: String = "TableBg" + o[0].capitalize().replace(" ", "") + ".jpg"
+		tex_bgs[o[0]] = load("res://assets/" + fname)
 	sound = SoundScript.new()
 	sound.setup(self)
 	sound.set_bgm(set_bgm)
@@ -288,14 +302,47 @@ void fragment() {
 			shot_path = parts[1] if parts.size() > 1 else "/tmp/shot.png"
 	if shot_mode != "":
 		launch_done = true
+		seen_version = APP_VERSION
 		rng.seed = 20261213
-		if shot_mode == "table":
+		if shot_mode.begins_with("table"):
+			if shot_mode.length() > 5:
+				set_bg = "oval" + shot_mode.substr(5)
 			_start_game("full")
 			_finish_deal()
-		elif shot_mode == "settings":
+		elif shot_mode in ["settings", "settings0"]:
 			overlay = "settings"
+			overlay_t = 1.0
+			settings_scroll = 0.0 if shot_mode == "settings0" else 99999.0
 		elif shot_mode == "changelog":
 			overlay = "changelog"
+			overlay_t = 1.0
+		elif shot_mode == "rules":
+			overlay = "rules"
+			overlay_t = 1.0
+		elif shot_mode == "lan":
+			overlay = "lan"
+			overlay_t = 1.0
+		elif shot_mode == "announce":
+			announce_show = true
+			announce_t = 1.0
+		elif shot_mode == "tribute":
+			_start_game("full")
+			_finish_deal()
+			phase = "tribute"
+			tribute_t = 0.8
+			tribute_note = "小明 进贡给 你，你 还贡一张小牌，进贡的人先出"
+		elif shot_mode in ["sflush", "steel", "pairseq", "jokerbomb", "straight"]:
+			_start_game("full")
+			_finish_deal()
+			fx_kind = {"sflush": "sflush", "steel": "trioSeq",
+				"pairseq": "pairSeq", "jokerbomb": "jokerBomb",
+				"straight": "straight"}[shot_mode]
+			fx_text = {"sflush": "同花顺", "steel": "钢板",
+				"pairseq": "三连对", "jokerbomb": "天王炸",
+				"straight": "顺子"}[shot_mode]
+			fx_suit = "heart"
+			fx_count = 5
+			fx_t = 0.45
 		elif shot_mode == "bomb":
 			_start_game("full")
 			_finish_deal()
@@ -309,12 +356,20 @@ void fragment() {
 				bomb_cards = Guandan.find_lead(hand, round_level, 27)
 			_do_play(0, bomb_cards)
 			fx_t = 0.05
+		elif shot_mode.begins_with("deal"):
+			# 发牌中途截图：deal06/deal14/deal20/deal25 = 0.6/1.4/2.0/2.5 秒
+			_start_game("full")
+			deal_t = float(shot_mode.substr(4)) / 10.0
+			deal_prev_t = deal_t
+			shot_freeze = true
+			_update_deal_counts()
 		elif shot_mode == "settlement":
 			_start_game("quick")
 			_finish_deal()
 			finished = [0, 2, 1, 3]
 			_settle()
 			phase = "settlement"
+			settlement_scroll = 0.0
 			settle_delay = -1.0
 		shot_t = 3.4 if shot_mode == "home" else 0.4
 
@@ -374,6 +429,10 @@ func _init_float_cards() -> void:
 
 func P(x: float, y: float) -> Vector2:
 	return Vector2(x * s, y * s)
+
+
+func PV(v: Vector2) -> Vector2:
+	return v * s
 
 
 func R(x: float, y: float, w: float, h: float) -> Rect2:
@@ -557,6 +616,74 @@ func _a(c: Color, alpha: float) -> Color:
 	return Color(c.r, c.g, c.b, c.a * alpha)
 
 
+func _haptic(ms: int = 25) -> void:
+	if sound and set_vib:
+		sound.haptic(ms)
+
+
+func _open_overlay(name: String) -> void:
+	overlay = name
+	overlay_t = 0.0
+	overlay_closing = false
+
+
+func _close_overlay() -> void:
+	if overlay != "" and not overlay_closing:
+		overlay_closing = true
+		overlay_t = minf(overlay_t, 0.22)
+
+
+func _maybe_announce() -> void:
+	# iOS maybeShowAnnouncement：启动完+横屏+首页+无弹窗+未看过本版本，延迟0.45复核
+	if announce_show or announce_wait >= 0.0:
+		return
+	if launch_done and wp > hp and state == "home" and overlay == "" \
+			and seen_version != APP_VERSION:
+		announce_wait = 0.45
+
+
+func _can_play_selected() -> bool:
+	if not _is_my_turn():
+		return false
+	var cards := _selected_cards()
+	if cards.is_empty():
+		return false
+	if not bool(Guandan.classify(cards, round_level)["valid"]):
+		return false
+	if not last_play.is_empty() and int(last_play["seat"]) != 0:
+		return Guandan.can_beat(cards, last_play["info"], round_level)
+	return true
+
+
+func _settings_metrics() -> Dictionary:
+	var panel := _settings_panel()
+	var iw := panel.size.x - 36.0
+	var col_w := (iw - 28.0 - 24.0) / 4.0
+	var thumb_h := col_w * 9.0 / 16.0
+	var cell_h := thumb_h + 4.0 + 14.0
+	var rows_n := int(ceil(float(bg_options.size()) / 4.0))
+	var grid_h := cell_h * rows_n + 8.0 * maxf(0.0, rows_n - 1.0)
+	var bg_h := 12.0 + 32.0 + 8.0 + grid_h + 12.0
+	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0
+	var view_h := panel.size.y - 120.0
+	return {"panel": panel, "iw": iw, "col_w": col_w, "thumb_h": thumb_h,
+		"cell_h": cell_h, "grid_h": grid_h, "bg_h": bg_h,
+		"content_h": content_h, "view_h": view_h,
+		"max_scroll": maxf(0.0, content_h - view_h)}
+
+
+func _rules_content_h() -> float:
+	# 与 _draw_rules 相同的累计高度（不绘制）
+	var pw := minf(720.0, wp - 48)
+	var total := 0.0
+	for sec in _rules_sections():
+		total += 26.0
+		for line in sec[2]:
+			total += _wrap(line, 15, pw - 44 - 17).size() * 21.0 + 3.0
+		total += 12.0
+	return total
+
+
 # 小图标（SF Symbol 仿绘）：wifi/book/gear/doc/house/restart/megaphone/music/speaker/speed/wave/photo/slider
 func _icon(kind: String, c: Vector2, size: float, color: Color) -> void:
 	var u := size / 16.0
@@ -644,6 +771,39 @@ func _icon(kind: String, c: Vector2, size: float, color: Color) -> void:
 		"slider":
 			cv.draw_line(P(c.x - 7 * u, c.y), P(c.x + 7 * u, c.y), color, 2.0 * u * s, true)
 			cv.draw_circle(P(c.x + 2 * u, c.y), 3.4 * u * s, color)
+		"person":
+			cv.draw_circle(P(c.x - 3.4 * u, c.y - 3 * u), 3.2 * u * s, color)
+			cv.draw_circle(P(c.x + 3.4 * u, c.y - 3 * u), 3.2 * u * s, color)
+			_rrect(Rect2(c.x - 7.5 * u, c.y + 1 * u, 15 * u, 6.5 * u), color, Color(0,0,0,0), 0, 3 * u)
+		"stack":
+			for i in 3:
+				_rrect(Rect2(c.x - 6 * u + i * 1.6 * u, c.y - 7 * u + i * 3.4 * u, 9 * u, 12 * u), Color(0,0,0,0), color, 1.5 * u, 1.6 * u)
+		"sort":
+			cv.draw_line(P(c.x - 3 * u, c.y - 7 * u), P(c.x - 3 * u, c.y + 6 * u), color, 1.8 * u * s, true)
+			cv.draw_colored_polygon(PackedVector2Array([P(c.x - 6 * u, c.y + 2 * u), P(c.x, c.y + 2 * u), P(c.x - 3 * u, c.y + 7 * u)]), color)
+			cv.draw_line(P(c.x + 3 * u, c.y + 7 * u), P(c.x + 3 * u, c.y - 6 * u), color, 1.8 * u * s, true)
+			cv.draw_colored_polygon(PackedVector2Array([P(c.x, c.y - 2 * u), P(c.x + 6 * u, c.y - 2 * u), P(c.x + 3 * u, c.y - 7 * u)]), color)
+		"sparkle":
+			_text(c.x, c.y, "★", size, color)
+		"gift":
+			_rrect(Rect2(c.x - 6.5 * u, c.y - 1 * u, 13 * u, 8 * u), color, Color(0,0,0,0), 0, 1.5 * u)
+			_rrect(Rect2(c.x - 7.5 * u, c.y - 4.5 * u, 15 * u, 3.5 * u), color, Color(0,0,0,0), 0, 1.5 * u)
+			cv.draw_line(P(c.x, c.y - 4.5 * u), P(c.x, c.y + 7 * u), Color(0.04,0.10,0.22,color.a), 1.8 * u * s, true)
+			cv.draw_arc(P(c.x - 3 * u, c.y - 5.5 * u), 2.6 * u * s, 0, TAU, 20, color, 1.6 * u * s, true)
+			cv.draw_arc(P(c.x + 3 * u, c.y - 5.5 * u), 2.6 * u * s, 0, TAU, 20, color, 1.6 * u * s, true)
+		"chart":
+			cv.draw_polyline(PackedVector2Array([P(c.x - 7 * u, c.y + 6 * u), P(c.x - 2 * u, c.y), P(c.x + 1 * u, c.y + 2.5 * u), P(c.x + 6.5 * u, c.y - 6 * u)]), color, 2.0 * u * s, true)
+			cv.draw_colored_polygon(PackedVector2Array([P(c.x + 2.5 * u, c.y - 6.5 * u), P(c.x + 7.5 * u, c.y - 7 * u), P(c.x + 7 * u, c.y - 2 * u)]), color)
+		"wind":
+			for i in 3:
+				var yy := c.y + (float(i) - 1.0) * 4.6 * u
+				cv.draw_line(P(c.x - 7 * u, yy), P(c.x + (4.0 - i * 1.6) * u, yy), color, 1.9 * u * s, true)
+				cv.draw_arc(P(c.x + (4.0 - i * 1.6) * u, yy - 1.8 * u), 1.8 * u * s, -PI * 0.5, PI * 0.9, 16, color, 1.7 * u * s, true)
+		"hand":
+			cv.draw_circle(P(c.x, c.y - 1 * u), 4.6 * u * s, Color(0,0,0,0))
+			cv.draw_arc(P(c.x, c.y - 1 * u), 4.6 * u * s, 0, TAU, 28, color, 1.8 * u * s, true)
+			cv.draw_arc(P(c.x, c.y - 1 * u), 7.2 * u * s, PI * 1.15, PI * 1.85, 20, color, 1.7 * u * s, true)
+			cv.draw_line(P(c.x, c.y + 3.6 * u), P(c.x, c.y + 7.5 * u), color, 2.0 * u * s, true)
 		"alarm":
 			cv.draw_arc(P(c.x, c.y + 1.5 * u), 5.6 * u * s, 0, TAU, 32,
 				color, 1.8 * u * s, true)
@@ -659,7 +819,8 @@ func _icon(kind: String, c: Vector2, size: float, color: Color) -> void:
 
 # CardFaceView（CardView.swift）：width 决定全部比例，高=宽*1.42
 func _draw_card(r: Rect2, rank: String, suit: String, alpha: float = 1.0,
-		is_selected: bool = false, dimmed: bool = false) -> void:
+		is_selected: bool = false, dimmed: bool = false,
+		show_badge: bool = true) -> void:
 	# 牌面纹理缓存命中时一次贴图（基准牌宽 58pt，纹理含阴影边距）
 	if card_tex_ready and not generating_card_tex:
 		var key := rank + suit + ("_sel" if is_selected else "")
@@ -667,17 +828,16 @@ func _draw_card(r: Rect2, rank: String, suit: String, alpha: float = 1.0,
 			var k := r.size.x / 58.0
 			var mod := Color(1, 1, 1, alpha)
 			if dimmed:
-				mod = Color(0.80, 0.80, 0.84, alpha * 0.82)
+				mod = Color(0.84, 0.84, 0.87, alpha) # 降饱和0.78+亮度-0.07近似，不透明
 			cv.draw_texture_rect(card_tex_cache[key],
 				Rect2((r.position - Vector2(6, 4) * k) * s,
 					Vector2(70, 94.36) * k * s), false, mod)
-			_draw_level_badge(r, rank, suit, alpha)
+			if show_badge:
+				_draw_level_badge(r, rank, suit, alpha)
 			return
 	var w := r.size.x
 	var h := r.size.y
 	var radius := maxf(4.0, w * 0.12)
-	if dimmed:
-		alpha *= 0.82
 	# 阴影
 	var sh := Color(GOLD.r, GOLD.g, GOLD.b, 0.65 * alpha) if is_selected \
 		else Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, 0.35 * alpha)
@@ -697,10 +857,10 @@ func _draw_card(r: Rect2, rank: String, suit: String, alpha: float = 1.0,
 		_text(lr.get_center().x, lr.get_center().y, label, fs,
 			_a(GOLD_LIGHT if rank == "大王" else Color.WHITE, alpha))
 	else:
-		_grad_rect(r, Color(1, 1, 1, alpha), Color(0.96, 0.94, 0.88, alpha), radius)
+		_grad_rect(r, Color(0.82, 0.82, 0.84, alpha) if dimmed else Color(1, 1, 1, alpha), Color(0.70, 0.70, 0.72, alpha) if dimmed else Color(0.96, 0.94, 0.88, alpha), radius)
 		var ink := _a(_suit_color(suit), alpha)
 		if dimmed:
-			ink = ink.lerp(Color(0.45, 0.45, 0.48, alpha), 0.35)
+			ink = ink.lerp(Color(0.45, 0.45, 0.48, alpha), 0.55)
 		# 左上角点数+花色（spacing -w*0.04，padding 左0.09w 上0.05w）
 		var rank_fs := w * 0.34
 		var suit_fs := w * 0.30
@@ -712,7 +872,7 @@ func _draw_card(r: Rect2, rank: String, suit: String, alpha: float = 1.0,
 		# 中央大花色 offset(0.10w, 0.16h)，字号0.62w
 		_text(r.get_center().x + w * 0.10, r.get_center().y + h * 0.16,
 			suit, w * 0.62, Color(ink.r, ink.g, ink.b, 0.92 * alpha))
-		if not generating_card_tex:
+		if not generating_card_tex and show_badge:
 			_draw_level_badge(r, rank, suit, alpha)
 	# 描边
 	_rrect(r, Color(0, 0, 0, 0),
@@ -777,13 +937,23 @@ func _generate_card_textures() -> void:
 	bg_sig = "" # 触发静态层用纹理重绘一次
 
 
-func _draw_tex_fill(tex: Texture2D, r: Rect2, alpha: float, _radius: float) -> void:
-	# scaledToFill + 圆角裁切近似：等比裁切填满（大小王完整显示不裁 JO）
+func _draw_tex_fill(tex: Texture2D, r: Rect2, alpha: float, radius: float) -> void:
+	# scaledToFill + 圆角裁切：圆角多边形带 UV 贴图，四角真裁切
 	var ts := tex.get_size()
 	var scale := maxf(r.size.x / ts.x, r.size.y / ts.y)
 	var src := Rect2(Vector2((ts.x - r.size.x / scale) / 2,
 		(ts.y - r.size.y / scale) / 2), Vector2(r.size.x / scale, r.size.y / scale))
-	cv.draw_texture_rect_region(tex, RR(r), src, Color(1, 1, 1, alpha))
+	if radius < 0.6:
+		cv.draw_texture_rect_region(tex, RR(r), src, Color(1, 1, 1, alpha))
+		return
+	var pts := _rounded_pts(r, radius)
+	var uvs := PackedVector2Array()
+	uvs.resize(pts.size())
+	for i in pts.size():
+		var local := pts[i] / s - r.position
+		uvs[i] = (src.position + Vector2(local.x / r.size.x * src.size.x,
+			local.y / r.size.y * src.size.y)) / ts
+	cv.draw_polygon(pts, PackedColorArray([Color(1, 1, 1, alpha)]), uvs, tex)
 
 
 func _draw_card_back(r: Rect2, alpha: float = 1.0) -> void:
@@ -828,13 +998,13 @@ func _seat_center(seat: int) -> Vector2:
 	# seatBadge position：对家(2)顶中 y34，左(1)/右(3) x=margin+56 / w-margin-56，y=h*0.34
 	match seat:
 		1:
-			return Vector2(12 + 56, hp * 0.34)
+			return Vector2(safe_m + 12 + 56, hp * 0.34)
 		2:
-			return Vector2(wp / 2, 34)
+			return Vector2(wp / 2, 44 if finished.has(2) else 34)
 		3:
-			return Vector2(wp - 12 - 56, hp * 0.34)
+			return Vector2(wp - safe_m - 12 - 56, hp * 0.34)
 		_:
-			return Vector2(12 + 47, hp - 23) # 己方进底部栏（紧凑徽章中心近似）
+			return Vector2(safe_m + 12 + 47, hp - 23) # 己方进底部栏
 
 
 func _played_center(seat: int) -> Vector2:
@@ -852,11 +1022,11 @@ func _played_center(seat: int) -> Vector2:
 func _clock_pos(seat: int) -> Vector2:
 	match seat:
 		1:
-			return Vector2(68, hp * 0.34 + 68)
+			return Vector2(safe_m + 68, hp * 0.34 + 68)
 		2:
 			return Vector2(wp / 2 - 136, 34)
 		3:
-			return Vector2(wp - 68, hp * 0.34 + 68)
+			return Vector2(wp - safe_m - 68, hp * 0.34 + 68)
 		_:
 			return Vector2(wp / 2 - 96, _hand_top() - 62)
 
@@ -878,7 +1048,15 @@ func _load_settings() -> void:
 		set_vib = bool(cfg.get_value("settings", "vib", true))
 		set_fps = bool(cfg.get_value("settings", "fps", false))
 		set_scale = clampf(float(cfg.get_value("settings", "scale", 100.0)), 70.0, 130.0)
-		set_bg = str(cfg.get_value("settings", "tableBg", "square1"))
+		set_bg = str(cfg.get_value("settings", "tableBg", "oval1"))
+		# 旧 9 套存档归一化到新 8 套，无效值回默认皇家深蓝
+		set_bg = {"square1": "oval1", "square2": "oval2",
+			"square3": "oval3", "square4": "oval4",
+			"classic": "oval1"}.get(set_bg, set_bg)
+		if set_bg not in ["oval1", "oval2", "oval3", "oval4",
+				"oval5", "oval6", "oval7", "oval8"]:
+			set_bg = "oval1"
+		seen_version = str(cfg.get_value("announcement", "seenVersion", ""))
 
 
 func _save_settings() -> void:
@@ -889,6 +1067,7 @@ func _save_settings() -> void:
 	cfg.set_value("settings", "fps", set_fps)
 	cfg.set_value("settings", "scale", set_scale)
 	cfg.set_value("settings", "tableBg", set_bg)
+	cfg.set_value("announcement", "seenVersion", seen_version)
 	cfg.save("user://settings.cfg")
 
 
@@ -975,6 +1154,7 @@ func _start_round(first: bool) -> void:
 	grouped_groups = []
 	alarm_seats.clear()
 	fx_t = -1.0
+	particles.clear()
 	bubble.clear()
 	bubble_until.clear()
 	tribute_note = ""
@@ -1004,7 +1184,7 @@ func _start_round(first: bool) -> void:
 	current_seat = leader
 	first_mark_seat = leader
 	deal_t = 0.0
-	deal_sound_step = -1
+	deal_prev_t = 0.0
 	phase = "dealing"
 	broadcast = "发牌中…"
 
@@ -1035,6 +1215,48 @@ func _card_name(c: Dictionary) -> String:
 	if c["rank"] == "大王" or c["rank"] == "小王":
 		return c["rank"]
 	return c["suit"] + c["rank"]
+
+
+# 发牌时序（DealTiming，GameState.swift 原样）：0.14 开始连发，
+# 每 24ms 一手 2 张共 56 手，飞行 0.38，理牌 1.86–2.18，
+# 级牌提示 2.14，首出标记 2.48，总长 2.82 不可跳过。
+const DEAL_START := 0.14
+const DEAL_EMIT := 0.024
+const DEAL_FLIGHT := 0.38
+const DEAL_EMISSIONS := 56
+const DEAL_SETTLE_START := 1.86
+const DEAL_SETTLE_END := 2.18
+const DEAL_LEVEL_START := 2.14
+const DEAL_FIRST_MARK := 2.48
+const DEAL_TOTAL := 2.82
+
+
+func _deal_schedule(prev: float, now: float) -> void:
+	# 音效与画面飞行严格对齐（GameState 调度原样）：
+	# 每 8 手一次嗖（发出时）+ 落桌轻响（落地时），
+	# 理牌滑入/级牌提示/首出标记各一声轻响。
+	if not sound:
+		return
+	for emission in range(0, DEAL_EMISSIONS, 8):
+		var emit_at := DEAL_START + emission * DEAL_EMIT
+		if prev < emit_at and now >= emit_at:
+			sound.deal_whoosh()
+		var land_at := emit_at + DEAL_FLIGHT
+		if prev < land_at and now >= land_at:
+			sound.deal_land()
+	for at in [DEAL_SETTLE_START, DEAL_LEVEL_START, DEAL_FIRST_MARK]:
+		if prev < at and now >= at:
+			sound.deal_land()
+
+
+func _update_deal_counts() -> void:
+	# 落牌计数批量更新 7 次、每次 +4（GameState 原样）
+	var cnt := 0
+	for round_i in 7:
+		var land_at := DEAL_START + (round_i * 8 + 7) * DEAL_EMIT + DEAL_FLIGHT
+		if deal_t >= land_at:
+			cnt = mini(27, (round_i + 1) * 4)
+	counts = [cnt, cnt, cnt, cnt]
 
 
 func _finish_deal() -> void:
@@ -1125,13 +1347,16 @@ func _go_home() -> void:
 	turn_seq += 1
 	state = "home"
 	overlay = ""
+	overlay_closing = false
 	trustee = false
 	phase = "idle"
 	first_mark_seat = -1
 	no_beat = false
 	ai_thinking_seat = -1
-	if sound:
-		sound.clear_voice_queue()
+	particles.clear()
+	fx_t = -1.0
+	peek = false
+	# 语音队列回首页不清（照 iOS），当前句与排队句播完为止
 
 
 func _selected_cards() -> Array:
@@ -1455,6 +1680,12 @@ func _show_fx(info: Dictionary, cards: Array, seat: int) -> void:
 			return
 	fx_t = 0.0
 	fx_text = word
+	fx_kind = str(info["type"])
+	fx_suit = ""
+	for c in cards:
+		if str(c["suit"]) != "":
+			fx_suit = str(c["suit"])
+			break
 	fx_count = cards.size()
 	fx_origin = _played_center(seat)
 	_spawn_sparks(fx_origin, 44 if bool(info["is_bomb"]) else 26)
@@ -1570,9 +1801,8 @@ func _hint() -> void:
 
 
 func _suit_pick(suit: String) -> void:
+	# 禁用态在按钮命中层拦截（仅己方回合非托管可点）
 	if sound: sound.click()
-	if state != "table" or not (phase in ["my", "ai", "tribute"]):
-		return
 	var groups := Guandan.find_suit_sflushes(hand, suit, round_level)
 	if groups.is_empty():
 		broadcast = "你手里没有 " + suit + " 的同花顺"
@@ -1683,42 +1913,67 @@ func _activate(id: String) -> void:
 	match id:
 		"quick", "full":
 			if sound: sound.click()
+			_haptic()
+			particles.clear()
 			_start_game(id)
 		"lan":
 			if sound: sound.click()
-			overlay = "lan"
+			_haptic()
+			_open_overlay("lan")
 		"settings":
 			if sound: sound.click()
-			overlay = "settings"
+			if state == "table": _haptic()
+			_open_overlay("settings")
 			settings_scroll = 0.0
 		"rules":
 			if sound: sound.click()
-			overlay = "rules"
+			if state == "table": _haptic()
+			_open_overlay("rules")
 			rules_scroll = 0.0
 		"changelog":
 			if sound: sound.click()
-			overlay = "changelog"
+			_haptic()
+			_open_overlay("changelog")
 			changelog_scroll = 0.0
 		"close_overlay":
 			if sound: sound.click()
-			overlay = ""
+			_haptic()
+			_close_overlay()
+		"announce_ok":
+			if sound: sound.click()
+			_haptic()
+			seen_version = APP_VERSION
+			_save_settings()
+			announce_show = false
 		"home":
 			if sound: sound.click()
+			_haptic()
+			var was_quick := mode == "quick" and phase == "settlement"
+			var note := settlement_title
 			_go_home()
+			if was_quick and note != "":
+				quick_note = "快速一局结果：" + note
+				quick_note_until = time + 4.0
 		"restart":
 			if sound: sound.click()
+			_haptic()
 			_restart_round()
 		"next_round":
 			if sound: sound.click()
+			_haptic()
 			_next_round()
 		"play_again":
 			if sound: sound.click()
+			_haptic()
 			_start_game("quick")
 		"play":
+			_haptic()
 			_play_mine()
 		"pass":
+			_haptic()
 			_pass_mine()
 		"hint":
+			_haptic()
 			_hint()
 		"trustee":
 			_set_trustee(not trustee)
@@ -1729,12 +1984,14 @@ func _activate(id: String) -> void:
 			if sound:
 				sound.set_bgm(set_bgm)
 				sound.click()
+			_haptic()
 			_save_settings()
 		"set_sfx":
 			set_sfx = not set_sfx
 			if sound:
 				sound.set_sfx(set_sfx)
 				sound.click()
+			_haptic()
 			_save_settings()
 		"set_vib":
 			set_vib = not set_vib
@@ -1746,6 +2003,7 @@ func _activate(id: String) -> void:
 		"set_fps":
 			set_fps = not set_fps
 			if sound: sound.click()
+			_haptic()
 			_save_settings()
 		_:
 			if id.begins_with("suit_"):
@@ -1753,6 +2011,7 @@ func _activate(id: String) -> void:
 			elif id.begins_with("bg_"):
 				set_bg = id.trim_prefix("bg_")
 				if sound: sound.click()
+				_haptic()
 				_save_settings()
 
 
@@ -1805,13 +2064,38 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _scroll_overlay(dy: float) -> void:
+	if phase == "settlement" and overlay == "":
+		settlement_scroll = clampf(settlement_scroll + dy, 0,
+			_settlement_max_scroll())
+		return
 	match overlay:
 		"settings":
-			settings_scroll = clampf(settings_scroll + dy, 0, 420)
+			settings_scroll = clampf(settings_scroll + dy, 0,
+				float(_settings_metrics()["max_scroll"]))
 		"rules":
-			rules_scroll = clampf(rules_scroll + dy, 0, 900)
+			var view_h := hp - 36 - 62 - 78
+			rules_scroll = clampf(rules_scroll + dy, 0,
+				maxf(0.0, _rules_content_h() - view_h))
 		"changelog":
 			changelog_scroll = 0.0
+
+
+func _overlay_panel_rect() -> Rect2:
+	match overlay:
+		"settings":
+			return _settings_panel()
+		"rules":
+			var pw := minf(720.0, wp - 48)
+			var ph := hp - 36
+			return Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+		"changelog":
+			var pw2 := minf(680.0, wp - 56)
+			var ph2 := minf(248.0, hp - 32)
+			return Rect2((wp - pw2) / 2, (hp - ph2) / 2, pw2, ph2)
+		"lan":
+			var pw3 := minf(560.0, wp - 56)
+			return Rect2((wp - pw3) / 2, (hp - 250.0) / 2, pw3, 250.0)
+	return Rect2()
 
 
 func _press(pos: Vector2) -> void:
@@ -1819,6 +2103,8 @@ func _press(pos: Vector2) -> void:
 	if not launch_done:
 		launch_done = true
 		return
+	if state == "table" and phase == "dealing":
+		return # 发牌不可跳过：吞掉全部点按（DealCanvasView.hitTest）
 	press_pos = pos
 	press_time = time
 	press_long_done = false
@@ -1828,23 +2114,55 @@ func _press(pos: Vector2) -> void:
 	press_button = ""
 	if hp > wp:
 		return
-	for b in overlay_buttons + dyn_buttons + buttons:
-		if (b["rect"] as Rect2).has_point(pos):
-			press_kind = "button"
-			press_button = b["id"]
-			if press_button == "scale_slider":
-				press_kind = "slider"
-				_slider_to(pos)
-			return
+	if announce_show:
+		for b in overlay_buttons:
+			if b["id"] == "announce_ok" and (b["rect"] as Rect2).has_point(pos):
+				press_kind = "button"
+				press_button = "announce_ok"
+				return
+		return # 公告不可点遮罩关闭
 	if overlay != "":
+		for b in overlay_buttons:
+			if (b["rect"] as Rect2).has_point(pos):
+				press_kind = "button"
+				press_button = b["id"]
+				if press_button == "scale_slider":
+					press_kind = "slider"
+					_slider_to(pos)
+				return
+		if not _overlay_panel_rect().has_point(pos):
+			_close_overlay()
+			press_kind = ""
+			return
+		press_kind = "scroll"
+		scroll_last_y = pos.y
+		return
+	if state == "table" and phase == "settlement":
+		for b in buttons:
+			if b["id"] in ["next_round", "play_again", "home"] \
+					and (b["rect"] as Rect2).has_point(pos):
+				press_kind = "button"
+				press_button = b["id"]
+				return
 		press_kind = "scroll"
 		scroll_last_y = pos.y
 		return
 	if state == "home":
+		# 更新日志按钮在漂浮牌之上先拦截
+		for b in dyn_buttons:
+			if (b["rect"] as Rect2).has_point(pos):
+				press_kind = "button"
+				press_button = b["id"]
+				return
+		# 漂浮牌在模式按钮之上：旋转牌面矩形命中
 		var cw := _float_card_w()
+		var ch := cw * 1.42
 		for i in range(float_cards.size() - 1, -1, -1):
 			var c: Dictionary = float_cards[i]
-			if c["placed"] and pos.distance_to(c["pos"]) < cw * 0.72:
+			if not c["placed"]:
+				continue
+			var local := (pos - (c["pos"] as Vector2)).rotated(-float(c["rot"]))
+			if absf(local.x) <= cw / 2 and absf(local.y) <= ch / 2:
 				drag_card = i
 				drag_offset = c["pos"] - pos
 				last_drag_pos = c["pos"]
@@ -1856,14 +2174,35 @@ func _press(pos: Vector2) -> void:
 				float_cards.append(c)
 				drag_card = float_cards.size() - 1
 				return
-	elif state == "table" and phase != "dealing" and phase != "settlement":
+		for b in buttons:
+			if (b["rect"] as Rect2).has_point(pos):
+				press_kind = "button"
+				press_button = b["id"]
+				return
+		return
+	for b in dyn_buttons + buttons:
+		if (b["rect"] as Rect2).has_point(pos):
+			if b["id"] == "play" and not _can_play_selected():
+				continue
+			if str(b["id"]).begins_with("suit_") and not _is_my_turn():
+				continue
+			press_kind = "button"
+			press_button = b["id"]
+			return
+	if state == "table" and phase != "dealing" and phase != "settlement":
 		if trustee:
-			# 托管时点手牌区取消托管（按住空白仍透明化）
 			if pos.y > _hand_top() and pos.y < hp - 46:
 				press_kind = "trustee_hand"
-			peek = true
+			peek = phase in ["my", "ai"]
 			return
 		var idx := _hand_index_at(pos)
+		if idx >= 0 and no_beat and _is_my_turn():
+			no_beat = false
+			for i in selected.size():
+				selected[i] = false
+			_do_pass(0)
+			press_kind = ""
+			return
 		if idx >= 0 and phase in ["my", "ai", "tribute"]:
 			press_card_idx = idx
 			press_kind = "group" if grouped else "hand"
@@ -1871,6 +2210,7 @@ func _press(pos: Vector2) -> void:
 				press_group_col = _group_col_at(pos)
 				var groups := _groups()
 				press_group_was_all = false
+				press_group_visited = {}
 				if press_group_col >= 0 and press_group_col < groups.size():
 					press_group_was_all = true
 					for i in groups[press_group_col]:
@@ -1885,8 +2225,8 @@ func _press(pos: Vector2) -> void:
 					sound.click()
 					if set_vib: sound.haptic(25)
 			return
-		# 任意空白按下即透明化（全覆盖含底栏/按钮间隙）
-		peek = true
+		# 任意空白按下即透明化（全覆盖含底栏/按钮间隙，仅出牌阶段）
+		peek = phase in ["my", "ai"]
 
 
 func _slider_to(pos: Vector2) -> void:
@@ -1911,6 +2251,28 @@ func _drag(pos: Vector2) -> void:
 				if center.distance_to(last_spawn_pos) >= 6.0:
 					last_spawn_pos = center
 					_spawn_particles(center, 3)
+		"group":
+			# 理牌滑动逐列：起点列全选则划过取消，否则划过选中；
+			# 第一列等滑到别的列才应用，visited 去重
+			if press_long_done:
+				return
+			var col := _group_col_at(pos)
+			if col >= 0 and press_group_col >= 0 and col != press_group_col:
+				var groups := _groups()
+				var changed := false
+				for cc in range(mini(press_group_col, col),
+						maxi(press_group_col, col) + 1):
+					if cc < 0 or cc >= groups.size() or press_group_visited.has(cc):
+						continue
+					press_group_visited[cc] = true
+					for i in groups[cc]:
+						if selected[i] == press_group_was_all:
+							selected[i] = not press_group_was_all
+							changed = true
+				if changed:
+					if sound: sound.click()
+					_haptic()
+					hint_step = 0
 		"hand":
 			var idx := _hand_index_at(pos)
 			if idx >= 0 and slide_last >= 0 and idx != slide_last:
@@ -1949,11 +2311,14 @@ func _release(pos: Vector2) -> void:
 			if held < 0.25 and pos.distance_to(press_pos) < 10:
 				_set_trustee(false)
 		"group":
-			if not press_long_done and held < 0.4:
+			if not press_long_done and held < 0.4 \
+					and pos.distance_to(press_pos) < 24:
 				var groups := _groups()
 				if press_group_col >= 0 and press_group_col < groups.size():
 					var grp: Array = groups[press_group_col]
-					if press_group_was_all and press_card_idx >= 0:
+					if grp.size() == 1:
+						selected[grp[0]] = not press_group_was_all
+					elif press_group_was_all and press_card_idx >= 0:
 						# 整组已选中单点一张：只留该张
 						for i in grp:
 							selected[i] = i == press_card_idx
@@ -1999,13 +2364,13 @@ func _hand_rects() -> Array:
 	var ch := cw * 1.42
 	if grouped:
 		return _grouped_rects()
-	var avail := wp - 24
+	var avail := wp - 24 - safe_m * 2
 	var step: float = minf(cw * 0.64, (avail - cw) / float(n - 1)) if n > 1 else 0.0
 	var total := cw + step * float(n - 1)
 	var x0 := (wp - total) / 2
 	var bottom := _hand_top() + _hand_h() - 6
 	for i in n:
-		var lift := 12.0 if selected[i] else 0.0
+		var lift := float(sel_lift[i]) if i < sel_lift.size() else (12.0 if selected[i] else 0.0)
 		rects.append(Rect2(x0 + step * i, bottom - ch - lift, cw, ch))
 	return rects
 
@@ -2016,12 +2381,12 @@ func _grouped_layout() -> Dictionary:
 	var cols := maxi(groups.size(), 1)
 	var cw := _card_w()
 	var ch := cw * 1.42
-	var avail := wp - 24
+	var avail := wp - 24 - safe_m * 2
 	var gap := 3.0
 	if cols > 1:
 		gap = minf(3.0, maxf(-cw * 0.38, (avail - cols * cw) / float(cols - 1)))
 	var total := cols * cw + maxf(0, cols - 1) * gap
-	var x0 := 12 + (avail - total) / 2
+	var x0 := safe_m + 12 + (avail - total) / 2
 	var hand_h := _hand_h() + 54 # groupedExtra
 	var max_count := 1
 	for g in groups:
@@ -2044,8 +2409,8 @@ func _grouped_rects() -> Array:
 		var grp: Array = groups[col]
 		# 底牌最小在下，往上渐大：hand 已按大到小，列内反序叠放
 		for row in grp.size():
-			var idx: int = grp[grp.size() - 1 - row]
-			var lift := 8.0 if selected[idx] else 0.0
+			var idx: int = grp[row] # 底牌最小，往上渐大
+			var lift := float(sel_lift[idx]) if idx < sel_lift.size() else (8.0 if selected[idx] else 0.0)
 			rects[idx] = Rect2(lay["x0"] + col * (lay["cw"] + lay["gap"]),
 				lay["bottom"] - lay["ch"] - row * lay["step_y"] - lift,
 				lay["cw"], lay["ch"])
@@ -2088,7 +2453,9 @@ func _settings_panel() -> Rect2:
 
 func _process(delta: float) -> void:
 	time += delta
-	fps_value = int(round(Engine.get_frames_per_second()))
+	fps_smooth = lerpf(fps_smooth, Engine.get_frames_per_second(),
+		minf(1.0, delta * 4.0))
+	fps_value = int(round(fps_smooth))
 	var vp := get_viewport_rect().size
 	W = vp.x
 	H = vp.y
@@ -2098,6 +2465,44 @@ func _process(delta: float) -> void:
 		s = minf(W / 393.0, H / 852.0)
 	wp = W / s
 	hp = H / s
+	safe_m = 0.0
+	if wp > hp:
+		var sa := DisplayServer.get_display_safe_area()
+		var win := DisplayServer.window_get_size()
+		if win.x > 0 and sa.size.x > 0 and sa.size.x <= win.x:
+			var l := float(sa.position.x) / s
+			var r := float(win.x - sa.position.x - sa.size.x) / s
+			safe_m = clampf(maxf(l, r), 0.0, 59.0)
+	if sel_lift.size() != hand.size():
+		sel_lift.resize(hand.size())
+		for i in sel_lift.size():
+			if sel_lift[i] == null:
+				sel_lift[i] = 0.0
+	for i in hand.size():
+		var target := (8.0 if grouped else 12.0) if i < selected.size() and selected[i] else 0.0
+		sel_lift[i] = move_toward(float(sel_lift[i]), target,
+			12.0 * delta / 0.14)
+	if overlay != "":
+		if overlay_closing:
+			overlay_t -= delta / 0.22
+			if overlay_t <= 0.0:
+				overlay = ""
+				overlay_closing = false
+				overlay_t = 0.0
+		else:
+			overlay_t = minf(1.0, overlay_t + delta / 0.30)
+	if announce_show:
+		announce_t = minf(1.0, announce_t + delta / 0.45)
+	elif announce_wait >= 0.0:
+		announce_wait -= delta
+		if announce_wait < 0.0 and launch_done and state == "home" \
+				and overlay == "" and seen_version != APP_VERSION:
+			announce_show = true
+			announce_t = 0.0
+	else:
+		_maybe_announce()
+	if quick_note != "" and time >= quick_note_until:
+		quick_note = ""
 
 	if not launch_done:
 		launch_t += delta
@@ -2125,29 +2530,19 @@ func _process(delta: float) -> void:
 	if press_kind == "group" and not press_long_done \
 			and time - press_time >= 0.4 and press_card_idx >= 0:
 		press_long_done = true
-		var groups := _groups()
-		if press_group_col >= 0 and press_group_col < groups.size():
-			for i in groups[press_group_col]:
-				selected[i] = i == press_card_idx
-			hint_step = 0
-			if sound:
-				sound.click()
-				if set_vib: sound.haptic(25)
+		selected[press_card_idx] = not selected[press_card_idx]
+		hint_step = 0
+		if sound:
+			sound.click()
 	if state == "table":
 		if phase == "dealing":
-			deal_t += delta
-			# 发牌音效节流：每轮一次嗖+落桌（对照 DealTiming 调度）
-			var step := int(deal_t / 0.35)
-			if step != deal_sound_step and deal_t < 2.82:
-				deal_sound_step = step
-				if sound:
-					sound.deal_whoosh()
-					sound.deal_land()
-			# 落牌计数批量更新（7次，每次+4）
-			var cnt := mini(27, int(deal_t / 2.82 * 7.0 + 1.0) * 4)
-			counts = [cnt, cnt, cnt, cnt]
-			if deal_t >= 2.82:
-				_finish_deal()
+			if not shot_freeze:
+				deal_prev_t = deal_t
+				deal_t += delta
+				_deal_schedule(deal_prev_t, deal_t)
+				_update_deal_counts()
+				if deal_t >= 2.82:
+					_finish_deal()
 		elif phase == "tribute":
 			tribute_t -= delta
 			if tribute_t <= 0.0:
@@ -2168,8 +2563,7 @@ func _process(delta: float) -> void:
 							["urge3", "别磨蹭了"]]
 						var u: Array = urges[rng.randi_range(0, 2)]
 						var seat: int = others[rng.randi_range(0, others.size() - 1)]
-						_speak(seat, u[0], u[1])
-						_set_bubble(seat, u[1])
+						_speak(seat, u[0], u[1]) # 催促只语音不气泡
 			if phase == "ai":
 				ai_timer -= delta
 				if ai_timer <= 0.0 and ai_has_pending:
@@ -2211,13 +2605,14 @@ func _process(delta: float) -> void:
 	if bg_viewport and bg_viewport.size != Vector2i(int(W), int(H)):
 		bg_viewport.size = Vector2i(int(W), int(H))
 		bg_sig = ""
+	var shake_x := 0.0
+	if fx_t >= 0.0 and fx_t < 0.42 and fx_kind in ["bomb", "jokerBomb"]:
+		var amp := 9.0 if fx_kind == "jokerBomb" else minf(8.0, 3.0 + fx_count * 0.7)
+		shake_x = sin(fx_t * 55.0) * amp * (1.0 - fx_t / 0.42) * s
 	if bg_rect:
-		if fx_t >= 0.0 and fx_t < 0.36:
-			var amp := minf(8.0, 3.0 + fx_count * 0.7) * s
-			bg_rect.position = Vector2(rng.randf_range(-amp, amp),
-				rng.randf_range(-amp, amp))
-		elif bg_rect.position != Vector2.ZERO:
-			bg_rect.position = Vector2.ZERO
+		bg_rect.position = Vector2(shake_x, 0)
+	if dyn_node:
+		dyn_node.position = Vector2(shake_x, 0)
 	var sig := _bg_signature()
 	if sig != bg_sig:
 		bg_sig = sig
@@ -2249,13 +2644,17 @@ func _bg_signature() -> String:
 		current_seat, first_mark_seat, set_bg, set_scale, names, round_level,
 		team_level_idx, finished, no_beat, ai_thinking_seat,
 		str(hands[2].size()) if finished.has(0) else "",
-		card_tex_ready, int(countdown) if phase == "my" else 0])
+		card_tex_ready, int(countdown) if phase == "my" else 0,
+		int(safe_m), str(sel_lift), quick_note])
 
 
 func _overlay_signature() -> String:
 	return str([int(W), int(H), overlay, int(settings_scroll),
 		int(rules_scroll), int(changelog_scroll), set_bgm, set_sfx,
-		set_vib, set_fps, set_scale, set_bg, card_tex_ready])
+		set_vib, set_fps, set_scale, set_bg, card_tex_ready,
+		int(overlay_t * 20), overlay_closing, announce_show,
+		int(announce_t * 20), phase, int(settlement_scroll),
+		int(safe_m)])
 
 
 func _dyn_active() -> bool:
@@ -2385,13 +2784,15 @@ func _draw_dyn() -> void:
 		_draw_changelog_btn()
 		_draw_status_bar()
 	else:
-		if phase != "dealing":
+		if phase != "dealing" and phase != "settlement":
 			_draw_badge_dynamics(2, _seat_center(2), false)
 			_draw_badge_dynamics(1, _seat_center(1), false)
 			_draw_badge_dynamics(3, _seat_center(3), false)
-			_draw_badge_dynamics(0, Vector2(12 + 47, hp - 23), true)
-		if phase == "ai" and not peek:
-			_draw_clock(_clock_pos(current_seat), int(ceil(countdown)),
+			_draw_badge_dynamics(0, Vector2(safe_m + 12 + 47, hp - 23), true)
+		if phase == "tribute":
+			_draw_tribute_panel()
+		if phase == "ai" and not peek and not (trustee and current_seat == 0):
+			_draw_clock(_clock_pos(current_seat), countdown,
 				set_scale / 100.0)
 		if phase == "my" and not trustee and not peek and overlay == "":
 			var scale := set_scale / 100.0
@@ -2405,8 +2806,9 @@ func _draw_dyn() -> void:
 				var total := (btn_w * 3 + 52 + 30) * scale
 				clock_c = Vector2(pos.x - total / 2 + (btn_w + 10) * scale
 					+ 26 * scale, pos.y)
-			_draw_clock(clock_c, int(ceil(countdown)), scale)
-		if first_mark_seat >= 0 and phase != "dealing":
+			_draw_clock(clock_c, countdown, scale)
+		if first_mark_seat >= 0 and phase != "settlement" and (phase != "dealing"
+				or deal_t >= DEAL_FIRST_MARK):
 			_draw_first_mark()
 		if phase == "dealing":
 			_draw_dealing()
@@ -2416,13 +2818,13 @@ func _draw_dyn() -> void:
 
 func _draw_changelog_btn() -> void:
 	var log_w := 16 * 2 + 16 + 6 + _text_w("更新日志", 14)
-	var log_r := Rect2(wp - 14 - log_w, 6, log_w, 33)
+	var log_r := Rect2(wp - safe_m - 14 - log_w, 6, log_w, 33)
 	if overlay == "":
 		_add_btn("changelog", log_r)
 	_navy_gold_btn(log_r, false, false, false,
 		press_button == "changelog" and press_kind == "button")
-	_icon("doc", Vector2(log_r.position.x + 16 + 8, 6 + 16.5), 14, GOLD_LIGHT)
-	_text_left(log_r.position.x + 16 + 16 + 6, 6 + 16.5, "更新日志", 14, GOLD_LIGHT)
+	_icon("doc", Vector2(log_r.position.x + 16 + 8, log_r.position.y + 16.5), 14, GOLD_LIGHT)
+	_text_left(log_r.position.x + 16 + 16 + 6, log_r.position.y + 16.5, "更新日志", 14, GOLD_LIGHT)
 
 
 func _draw_badge_dynamics(seat: int, center: Vector2, compact: bool) -> void:
@@ -2540,8 +2942,13 @@ func _draw_home() -> void:
 		sx += widths[i] + 14
 	# 版本号右下 trailing16 bottom10，13pt goldLight0.85
 	var vt := APP_VERSION
-	_text_left(wp - 16 - _text_w(vt, 13), hp - 10 - 6.5, vt, 13,
+	_text_left(wp - safe_m - 16 - _text_w(vt, 13), hp - 10 - 6.5, vt, 13,
 		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
+	if quick_note != "":
+		var qw := _text_w(quick_note, 15) + 36
+		var qr := Rect2((wp - qw) / 2, 14, qw, 36)
+		_info_panel(qr)
+		_text(qr.get_center().x, qr.get_center().y, quick_note, 15, GOLD_LIGHT)
 
 
 func _mode_card(r: Rect2, id: String, tag: String, title: String,
@@ -2580,42 +2987,23 @@ func _draw_float_cards() -> void:
 		# 抵消：上面 transform 已 scale，这里直接用原 s 画以免双倍
 		s = save_s
 		_draw_card(Rect2(-cw / 2, -ch / 2, cw, ch), c["rank"], c["suit"],
-			1.0, i == drag_card)
+			1.0, i == drag_card, false, false)
 		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_status_bar() -> void:
-	# ContentView 左上 leading12 top6 胶囊 padding h10 v4
+	# 左上胶囊只显示真实时间，不造假 WiFi/电量数据
 	var dt := Time.get_time_dict_from_system()
 	var time_txt := "%02d:%02d" % [dt["hour"], dt["minute"]]
-	var parts_w := _text_w(time_txt, 13) + 7 + 14 + 3 + _text_w("WiFi", 11.5) \
-		+ 7 + _text_w("86%", 11.5) + 3 + 27
-	var r := Rect2(12, 6, parts_w + 20, 24)
+	var r := Rect2(safe_m + 12, 6, _text_w(time_txt, 13) + 20, 24)
 	_rrect(r, Color(0, 0, 0, 0.45), Color(GOLD.r, GOLD.g, GOLD.b, 0.35), 1, 12)
-	var x := 12 + 10.0
-	var cy := 6 + 12.0
-	var col := Color(CREAM.r, CREAM.g, CREAM.b, 0.95)
-	_text_left(x, cy, time_txt, 13, col)
-	x += _text_w(time_txt, 13) + 7
-	_icon("wifi", Vector2(x + 7, cy), 11, col)
-	x += 14 + 3
-	_text_left(x, cy, "WiFi", 11.5, col)
-	x += _text_w("WiFi", 11.5) + 7
-	_text_left(x, cy, "86%", 11.5, col) # 网页版电量示意（README 已标注）
-	x += _text_w("86%", 11.5) + 3
-	# 电池图标 24x12 + 正极2x5，填充绿
-	_rrect(Rect2(x, cy - 6, 24, 12), Color(0, 0, 0, 0),
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.8), 1, 3.5)
-	_rrect(Rect2(x + 2, cy - 4, 20 * 0.86, 8),
-		Color(0.35, 0.85, 0.45), Color(0, 0, 0, 0), 0, 2)
-	_rrect(Rect2(x + 25, cy - 2.5, 2, 5),
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.8), Color(0, 0, 0, 0), 0, 1)
+	_text(r.get_center().x, r.get_center().y, time_txt, 13,
+		Color(CREAM.r, CREAM.g, CREAM.b, 0.95))
 	if set_fps:
 		var ft := str(fps_value) + " FPS"
 		var fr := Rect2(r.position.x + r.size.x + 8, 6, _text_w(ft, 12) + 16, 22)
 		_rrect(fr, Color(0, 0, 0, 0.45), Color(0, 0, 0, 0), 0, 11)
 		_text(fr.get_center().x, fr.get_center().y, ft, 12, GOLD_LIGHT)
-
 
 func _draw_launch() -> void:
 	# LaunchView 约2.3s：扇形牌 + 标题 + 副标题 + 点按跳过 + 版本
@@ -2635,7 +3023,8 @@ func _draw_launch() -> void:
 		cv.draw_set_transform(center * s, deg_to_rad(spread * 13 * p),
 			Vector2.ONE * (0.55 + 0.45 * p))
 		_draw_card(Rect2(-cw / 2, -ch / 2, cw, ch), fan[i][0], fan[i][1],
-			clampf((t - 0.15 - i * 0.07) / 0.3, 0.0, 1.0), fan[i][1] == "")
+			clampf((t - 0.15 - i * 0.07) / 0.3, 0.0, 1.0), fan[i][1] == "",
+			false, false)
 		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	var ta := clampf((t - 0.85) / 0.5, 0.0, 1.0)
 	_text_shadow(wp / 2, fan_y + ch * 0.5 + 58, "一起来掼蛋", 52,
@@ -2695,9 +3084,9 @@ func _suit_available(suit: String) -> bool:
 
 
 func _draw_bubbles() -> void:
-	if state != "table" or phase in ["dealing", "settling", "settlement"]:
+	if state != "table" or phase in ["dealing", "settlement"]:
 		return
-	var margin := 68.0
+	var margin := safe_m + 12.0
 	var positions := {
 		2: Vector2(wp / 2 + 122, 84),
 		1: Vector2(margin + 140, hp * 0.34 - 44),
@@ -2742,38 +3131,105 @@ func _draw_table() -> void:
 	# 首出标记/发牌/状态栏在动态层画
 
 
-func _draw_settlement() -> void:
-	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.55))
-	var pw := minf(560.0, wp - 56)
-	var ph := 252.0
-	var panel := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
-	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 22)
-	_rrect(panel, Color(0, 0, 0, 0), GOLD, 1.8, 22)
-	_panel_header(panel, "本局结算")
-	_text(panel.get_center().x, panel.position.y + 96, settlement_title, 26, GOLD_LIGHT)
-	var lines := _wrap(settlement_text, 14.5, pw - 64)
-	var y := panel.position.y + 128
-	for ln in lines.slice(0, 4):
-		_text(panel.get_center().x, y, ln, 14.5,
-			Color(CREAM.r, CREAM.g, CREAM.b, 0.92))
-		y += 21
-	var primary := "再来一局" if mode == "quick" else ("重新开赛" if match_over else "下一局")
-	var primary_id := "play_again" if mode == "quick" else "next_round"
-	var defs := [[primary_id, primary], ["home", "回到首页"]]
-	var bw := 150.0
-	var x := panel.get_center().x - (bw * 2 + 16) / 2
-	for i in 2:
-		var r := Rect2(x + i * (bw + 16), panel.position.y + ph - 62, bw, 46)
-		_navy_gold_btn(r, i == 0, false, false,
-			press_button == defs[i][0] and press_kind == "button")
-		_text(r.get_center().x, r.get_center().y, defs[i][1], 17,
-			Color(0.25, 0.15, 0.0) if i == 0 else GOLD_LIGHT)
-		if overlay == "":
-			_add_btn(defs[i][0], r)
+func _draw_tribute_panel() -> void:
+	# 发牌后中央深蓝金边面板（照 iOS TableView 进贡面板）
+	var elapsed := 1.6 - tribute_t
+	var a := 1.0 # iOS 无入场动画
+	if tribute_t < 0.3:
+		a = clampf(tribute_t / 0.3, 0.0, 1.0)
+	var pw := minf(520.0, wp - 48)
+	var lines: Array = []
+	for part in tribute_note.replace("。", "，").split("，"):
+		if str(part).strip_edges() != "":
+			lines.append(str(part).strip_edges())
+	if lines.is_empty():
+		lines = [tribute_note]
+	var ph := 18.0 + 30.0 + 8.0 + lines.size() * 22.0 + 18.0
+	var r := Rect2((wp - pw) / 2, hp * 0.44 - ph / 2, pw, ph)
+	_shadow(r, Color(0, 0, 0, 0.55 * a), 22, 10)
+	_grad_rect(r, Color(NAVY_LIGHT.r, NAVY_LIGHT.g, NAVY_LIGHT.b, 0.96 * a),
+		Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, 0.96 * a), 22)
+	_rrect(r, Color(0, 0, 0, 0),
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.9 * a), 1.8, 22)
+	_rrect(r.grow(-5), Color(0, 0, 0, 0),
+		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.35 * a), 1, 18)
+	_text(r.get_center().x, r.position.y + 33, "进贡", 22,
+		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, a))
+	for i in lines.size():
+		_text(r.get_center().x, r.position.y + 66 + i * 22, lines[i], 15.5,
+			Color(CREAM.r, CREAM.g, CREAM.b, a))
 
+
+func _settlement_lines() -> Array:
+	var pw := minf(560.0, wp - 48)
+	var out: Array = []
+	for para in settlement_text.split("\n"):
+		if para.strip_edges() == "":
+			continue
+		out.append_array(_wrap(para, 16, pw - 72))
+	return out
+
+
+func _settlement_max_scroll() -> float:
+	var lines := _settlement_lines()
+	return maxf(0.0, lines.size() * 25.0 - hp * 0.42)
+
+
+func _draw_settlement() -> void:
+	# 遮罩盖住全部按钮防点穿（命中层在 _press 单独守卫）
+	cv.draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, 0.5))
+	var pw := minf(560.0, wp - 48)
+	var lines := _settlement_lines()
+	var text_h := minf(lines.size() * 25.0, hp * 0.42)
+	var ph := 28.0 + 40.0 + 14.0 + text_h + 14.0 + 50.0 + 28.0
+	ph = minf(ph, hp - 24)
+	var r := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+	_shadow(r, Color(0, 0, 0, 0.6), 22, 10)
+	_grad_rect(r, NAVY_LIGHT, NAVY_DEEP, 22)
+	_rrect(r, Color(0, 0, 0, 0), GOLD, 1.8, 22)
+	var title := settlement_title if settlement_title != "" else "本局结束"
+	_text(r.get_center().x, r.position.y + 28 + 20, title, 32, GOLD_LIGHT)
+	var ty := r.position.y + 28 + 40 + 14
+	settlement_scroll = clampf(settlement_scroll, 0,
+		maxf(0.0, lines.size() * 25.0 - text_h))
+	for i in lines.size():
+		var ly := ty + 12.5 + i * 25.0 - settlement_scroll
+		if ly < ty + 6 or ly > ty + text_h - 4:
+			continue
+		_text(r.get_center().x, ly, lines[i], 16, CREAM)
+	if lines.size() * 25.0 > text_h + 1:
+		var sx := r.position.x + pw - 22
+		var sy := ty + text_h / 2
+		cv.draw_colored_polygon(PackedVector2Array([P(sx - 5, sy - 4),
+			P(sx + 5, sy - 4), P(sx, sy - 11)]),
+			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.7))
+		cv.draw_colored_polygon(PackedVector2Array([P(sx - 5, sy + 4),
+			P(sx + 5, sy + 4), P(sx, sy + 11)]),
+			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.7))
+	var by := r.position.y + ph - 28 - 50
+	if mode == "quick":
+		var bw := minf(210.0, (pw - 72 - 16) / 2)
+		var b1 := Rect2(r.get_center().x - bw - 8, by, bw, 50)
+		var b2 := Rect2(r.get_center().x + 8, by, bw, 50)
+		_navy_gold_btn(b1, true)
+		_text(b1.get_center().x, b1.get_center().y, "再来一局", 20,
+			Color(0.25, 0.15, 0.0))
+		_add_btn("play_again", b1)
+		_navy_gold_btn(b2, false)
+		_text(b2.get_center().x, b2.get_center().y, "回到首页", 20, GOLD_LIGHT)
+		_add_btn("home", b2)
+	else:
+		var label := "回到首页" if mode == "quick" else \
+			("重新开赛" if match_over else "下一局")
+		var bw2 := _text_w(label, 20) + 104
+		var b3 := Rect2(r.get_center().x - bw2 / 2, by, bw2, 50)
+		_navy_gold_btn(b3, true)
+		_text(b3.get_center().x, b3.get_center().y, label, 20,
+			Color(0.25, 0.15, 0.0))
+		_add_btn("next_round", b3)
 
 func _draw_table_bg() -> void:
-	if set_bg == "classic" or not tex_bgs.has(set_bg):
+	if not tex_bgs.has(set_bg) or tex_bgs[set_bg] == null:
 		_grad_rect(Rect2(0, 0, wp, hp), NAVY_LIGHT, NAVY_DEEP, 0)
 		if glow_tex:
 			cv.draw_texture_rect(glow_tex,
@@ -2802,11 +3258,11 @@ func _info_panel(r: Rect2) -> void:
 
 func _draw_level_panel() -> void:
 	# frame宽160 position(82,64)，padding h12 v9，两行13/12 spacing2
-	var r := Rect2(2, 64 - 25.5, 160, 51)
+	var r := Rect2(safe_m + 2, 64 - 25.5, 160, 51)
 	_info_panel(r)
-	_text_left(2 + 12, 64 - 9, "我方 " + Guandan.rank_text(team_level_idx[0] + 2)
+	_text_left(safe_m + 2 + 12, 64 - 9, "我方 " + Guandan.rank_text(team_level_idx[0] + 2)
 		+ " · 对方 " + Guandan.rank_text(team_level_idx[1] + 2), 13, GOLD_LIGHT)
-	_text_left(2 + 12, 64 + 9, "本局打 " + Guandan.rank_text(round_level)
+	_text_left(safe_m + 2 + 12, 64 + 9, "本局打 " + Guandan.rank_text(round_level)
 		+ " · 逢人配 ♥" + Guandan.rank_text(round_level), 12,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
 
@@ -2818,7 +3274,7 @@ func _draw_message_pill() -> void:
 	var lines := _wrap(broadcast, 12.5, 176 - 24 - 11 - 7)
 	var lh := 15.0 + 2.5
 	var h := maxf(51.0, lines.size() * lh + 18)
-	var r := Rect2(2 + 160 + 4, 62 - h / 2, 176, h)
+	var r := Rect2(safe_m + 2 + 160 + 4, 62 - h / 2, 176, h)
 	_info_panel(r)
 	_icon("megaphone", Vector2(r.position.x + 12 + 5.5, r.position.y + 9 + 7),
 		11, GOLD)
@@ -2838,7 +3294,7 @@ func _draw_top_right() -> void:
 		var w2 := 11 * 2 + 15 + 4 + _text_w(d[1], 13.5)
 		widths.append(w2)
 		total += w2
-	var x := wp - 12 - 156 - total / 2
+	var x := wp - safe_m - 12 - 156 - total / 2
 	for i in defs.size():
 		var r := Rect2(x, 30 - 15.5, widths[i], 31)
 		if overlay == "":
@@ -2877,14 +3333,6 @@ func _draw_seat_badge(seat: int, center: Vector2, compact: bool) -> void:
 	cv.draw_arc(ac * s, ar * s, 0, TAU, 48,
 		GOLD_LIGHT if is_current else Color(GOLD.r, GOLD.g, GOLD.b, 0.6),
 		(3.0 if is_current else 1.4) * s, true)
-	# 剩余≤10警报灯
-	if counts[seat] <= 10 and counts[seat] > 0 and phase != "dealing":
-		var lp := ac + Vector2(ar - 2, -ar + 2)
-		var pulse := 0.6 + 0.4 * sin(time * 5.7)
-		cv.draw_circle(lp * s, 13 * pulse * s, Color(1, 0.1, 0.1, 0.35))
-		cv.draw_circle(lp * s, 8.5 * s, Color(0.92, 0.16, 0.14))
-		cv.draw_arc(lp * s, 8.5 * s, 0, TAU, 32, Color.WHITE, 1.6 * s, true)
-		_text(lp.x, lp.y, "!", 10, Color.WHITE)
 	var tx := r.position.x + (pad_h + avatar + 8) * scale
 	var fi := finished.find(seat)
 	if fi >= 0:
@@ -2892,12 +3340,13 @@ func _draw_seat_badge(seat: int, center: Vector2, compact: bool) -> void:
 		var cols := [Color(0.92, 0.30, 0.18), Color(0.95, 0.55, 0.16),
 			Color(0.25, 0.48, 0.85), Color(0.45, 0.48, 0.54)]
 		var lw := _text_w(labels[fi], 11) + 14
-		var lr := Rect2(ac.x - lw / 2, center.y - h * scale / 2 - 11, lw, 20)
+		var lr := Rect2(ac.x - lw / 2, center.y - h * scale / 2 - 11 + (16.0 if seat == 2 else 0.0), lw, 20)
 		_rrect(lr, cols[fi], GOLD_LIGHT, 1.0, 10)
 		_text(lr.get_center().x, lr.get_center().y, labels[fi], 11, Color.WHITE)
 	_text_left(tx, center.y - 8, names[seat], 14,
 		GOLD_LIGHT if is_current else CREAM)
-	_text_left(tx, center.y + 9, "剩 " + str(counts[seat]) + " 张", 11.5,
+	_text_left(tx, center.y + 9,
+		"已出完" if finished.has(seat) else "剩 " + str(counts[seat]) + " 张", 11.5,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.75))
 
 
@@ -2913,13 +3362,19 @@ func _draw_played_zone(seat: int) -> void:
 		return
 	var cards: Array = played.get(seat, [])
 	if cards.is_empty():
+		if finished.has(seat):
+			var tw2 := _text_w("已出完", 15) + 28
+			var r2 := Rect2(center.x - tw2 / 2, center.y - 15, tw2, 30)
+			_rrect(r2, Color(0, 0, 0, 0.42),
+				Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 1, 15)
+			_text(center.x, center.y, "已出完", 15, GOLD_LIGHT)
 		return
 	# miniCards cardW36 step19（>6张15），下方牌型名胶囊
 	var cw := 36.0
 	var ch := cw * 1.42
 	var step := 15.0 if cards.size() > 6 else 19.0
 	var total := cw + step * float(cards.size() - 1)
-	var is_last := true
+	var is_last := not last_play.is_empty() and int(last_play["seat"]) == seat
 	for i in cards.size():
 		_draw_card(Rect2(center.x - total / 2 + step * i,
 			center.y - ch / 2 - 8, cw, ch),
@@ -2932,11 +3387,11 @@ func _draw_played_zone(seat: int) -> void:
 		_text(center.x, r.get_center().y, label, 11.5, GOLD_LIGHT)
 
 
-func _draw_clock(center: Vector2, value: int, scale: float) -> void:
+func _draw_clock(center: Vector2, value: float, scale: float) -> void:
 	# ClockRingView size52*scale，深蓝底金边，进度环≤5变红脉冲
-	var urgent := value <= 5
+	var urgent := value <= 5.0
 	var size := 52.0 * scale
-	if urgent and value % 2 == 0:
+	if urgent and int(ceil(value)) % 2 == 0:
 		size *= 1.09
 	var r := size / 2
 	cv.draw_circle((center + Vector2(0, 2)) * s, r * s,
@@ -2948,12 +3403,12 @@ func _draw_clock(center: Vector2, value: int, scale: float) -> void:
 	var ring_r := r - 3.5 * scale
 	cv.draw_arc(center * s, ring_r * s, 0, TAU, 56,
 		Color(GOLD.r, GOLD.g, GOLD.b, 0.22), 4.0 * scale * s, true)
-	var frac := clampf(float(value) / 15.0, 0.0, 1.0)
+	var frac := clampf(value / 15.0, 0.0, 1.0)
 	cv.draw_arc(center * s, ring_r * s, -PI / 2, -PI / 2 + TAU * frac, 56,
 		Color.RED if urgent else GOLD, 4.0 * scale * s, true)
 	_icon("alarm", center + Vector2(0, -11 * scale), 10 * scale,
 		Color.RED if urgent else GOLD)
-	_text(center.x, center.y + 8 * scale, str(maxi(0, value)), 20 * scale,
+	_text(center.x, center.y + 8 * scale, str(maxi(0, int(ceil(value)))), 20 * scale,
 		Color(1.0, 0.45, 0.42) if urgent else CREAM)
 
 
@@ -2963,7 +3418,7 @@ func _draw_hand() -> void:
 	if _viewing_partner():
 		var cards: Array = hands[2]
 		var cw := _card_w()
-		var step: float = minf(cw * 0.64, (wp - 24 - cw) / float(maxi(1, cards.size() - 1))) if cards.size() > 1 else 0.0
+		var step: float = minf(cw * 0.64, (wp - 24 - safe_m * 2 - cw) / float(maxi(1, cards.size() - 1))) if cards.size() > 1 else 0.0
 		var total: float = cw + step * float(maxi(0, cards.size() - 1))
 		var x0: float = (wp - total) / 2
 		var top: float = _hand_top() + _hand_h() - 6 - cw * 1.42
@@ -2980,14 +3435,14 @@ func _draw_hand() -> void:
 		for col in groups.size():
 			var grp: Array = groups[col]
 			for row in range(grp.size() - 1, -1, -1):
-				var idx: int = grp[grp.size() - 1 - row]
+				var idx: int = grp[row]
 				_draw_card(rects[idx], hand[idx]["rank"], hand[idx]["suit"],
 					alpha, selected[idx], dim)
 			# 竖排标签贴底牌左下角
 			var tag := _group_tag(grp)
 			if tag != "":
-				var bottom_idx: int = grp[grp.size() - 1]
-				var lift := 8.0 if selected[bottom_idx] else 0.0
+				var bottom_idx: int = grp[0]
+				var lift := float(sel_lift[bottom_idx]) if bottom_idx < sel_lift.size() else 0.0
 				var tag_h := tag.length() * 11 + 7
 				var gx: float = lay["x0"] + col * (lay["cw"] + lay["gap"])
 				var tr := Rect2(gx + 2, lay["bottom"] - tag_h - 3 - lift, 15, tag_h)
@@ -3000,7 +3455,7 @@ func _draw_hand() -> void:
 		for i in hand.size():
 			_draw_card(rects[i], hand[i]["rank"], hand[i]["suit"],
 				alpha, selected[i], dim)
-	if no_beat and not trustee and not peek:
+	if no_beat and not trustee:
 		var cy := _hand_top() + _hand_h() - 6 - _card_w() * 0.71
 		for off in [Vector2(1.6, 1.6), Vector2(-1.6, 1.6),
 				Vector2(1.6, -1.6), Vector2(-1.6, -1.6)]:
@@ -3010,7 +3465,7 @@ func _draw_hand() -> void:
 				Color(0.45, 0.22, 0.0))
 		_text(wp / 2, cy - 12, "当前没有大过上家的牌", 25, GOLD_LIGHT)
 		_text(wp / 2, cy + 16, "（点击空白处过牌）", 16, GOLD_LIGHT)
-	elif trustee and not peek:
+	elif trustee:
 		_gold_big_text("取消托管", 36)
 
 
@@ -3036,12 +3491,17 @@ func _tag_color(tag: String) -> Color:
 		return Color(0.85, 0.10, 0.16)
 	if tag.contains("同花"):
 		return Color(0.72, 0.48, 0.05)
+	if tag == "钢板":
+		return Color(0.35, 0.25, 0.75)
+	if tag.contains("连对"):
+		return Color(0.20, 0.35, 0.80)
+	if tag == "三带二":
+		return Color(0.85, 0.45, 0.08)
+	if tag == "三张":
+		return Color(0.05, 0.50, 0.55)
 	if tag.contains("顺"):
 		return Color(0.10, 0.55, 0.25)
-	if tag.contains("钢") or tag.contains("连对"):
-		return Color(0.05, 0.50, 0.55)
 	return Color(0.35, 0.38, 0.45)
-
 
 func _draw_bottom_bar() -> void:
 	# 底栏背景全宽高50（bottomBarH+4）顶部金线；控件高46
@@ -3049,7 +3509,7 @@ func _draw_bottom_bar() -> void:
 	cv.draw_rect(RR(bar), Color(0.03, 0.05, 0.10, 0.72))
 	cv.draw_rect(R(0, hp - 48, wp, 1), Color(GOLD.r, GOLD.g, GOLD.b, 0.45))
 	# 己方紧凑徽章左下
-	_draw_seat_badge(0, Vector2(12 + 47, hp - 23), true)
+	_draw_seat_badge(0, Vector2(safe_m + 12 + 47, hp - 23), true)
 	if overlay != "":
 		return
 	# 花色按钮中央 36x36 spacing8
@@ -3059,7 +3519,7 @@ func _draw_bottom_bar() -> void:
 		var r := Rect2(sx + i * 44, hp - 23 - 18, 36, 36)
 		_add_btn("suit_" + suits[i], r)
 		var has: bool = _suit_available(suits[i])
-		var active := phase in ["my", "ai", "tribute"] and not trustee
+		var active := _is_my_turn()
 		_navy_gold_btn(r, false, has, not has,
 			press_button == "suit_" + suits[i] and press_kind == "button",
 			1.0 if active else 0.75)
@@ -3076,7 +3536,7 @@ func _draw_bottom_bar() -> void:
 		var w2 := 15 * 2 + _text_w(d[1], 14.5)
 		widths.append(w2)
 		total += w2
-	var x := wp - 12 - total
+	var x := wp - safe_m - 12 - total
 	for i in labels.size():
 		var r := Rect2(x, hp - 23 - 17.5, widths[i], 35)
 		_add_btn(labels[i][0], r)
@@ -3096,7 +3556,7 @@ func _draw_action_cluster() -> void:
 	var btn_w := 24 * 2 + _text_w("不出", 19)
 	var btn_h := 47.0
 	var can_pass := not last_play.is_empty() and int(last_play["seat"]) != 0
-	var can_play := not _selected_cards().is_empty()
+	var can_play := _can_play_selected()
 	var defs: Array
 	if no_beat:
 		defs = [["pass", "不出", true, true]]
@@ -3131,54 +3591,286 @@ func _draw_action_cluster() -> void:
 
 func _draw_first_mark() -> void:
 	# 首出徽章宽98 position(w-64,78)，箭头圆30 + 首出17 + 名字11
-	var center := Vector2(wp - 64, 78)
+	# 入场（FirstMarkView）：2.48s 起右侧滑入 + 弹跳缩放 + 轻旋回正，
+	# spring(response 0.48, damping 0.55) 近似 easeOutBack；之后呼吸光晕
+	var center := Vector2(wp - safe_m - 64, 78)
+	var enter := 1.0
+	if phase == "dealing":
+		enter = clampf((deal_t - DEAL_FIRST_MARK) / 0.48, 0.0, 1.0)
+	var e := _ease_out_back(enter)
+	var alpha := clampf(enter * 3.0, 0.0, 1.0)
+	var scale := lerpf(0.3, 1.0, e)
+	var offset_x := 52.0 * (1.0 - e)
+	var rot := deg_to_rad(8.0 * (1.0 - e))
 	var pulse := 0.5 + 0.5 * sin(time * 6.0)
-	var r := Rect2(center - Vector2(49, 23), Vector2(98, 46))
-	_rrect(r.grow(5), Color(GOLD.r, GOLD.g, GOLD.b, 0.16 + 0.14 * pulse),
-		Color(0, 0, 0, 0), 0, 18)
-	_grad_rect(r, NAVY_LIGHT, NAVY_DEEP, 16)
-	_rrect(r, Color(0, 0, 0, 0), GOLD, 1.8, 16)
-	var ac := Vector2(r.position.x + 10 + 15, center.y)
-	cv.draw_circle(ac * s, 15 * s, GOLD)
+	cv.draw_set_transform((center + Vector2(offset_x, 0)) * s, rot,
+		Vector2(scale, scale))
+	var r := Rect2(-49, -23, 98, 46)
+	_rrect(r.grow(5), Color(GOLD.r, GOLD.g, GOLD.b,
+		(0.16 + 0.14 * pulse) * alpha), Color(0, 0, 0, 0), 0, 18)
+	_grad_rect(r, _a(NAVY_LIGHT, alpha), _a(NAVY_DEEP, alpha), 16)
+	_rrect(r, Color(0, 0, 0, 0), _a(GOLD, alpha), 1.8, 16)
+	var ac := Vector2(-49 + 10 + 15, 0)
+	cv.draw_circle(ac * s, 15 * s, _a(GOLD, alpha))
 	cv.draw_arc(ac * s, 15 * s, 0, TAU, 40,
-		Color(1.0, 0.95, 0.75), 1.4 * s, true)
+		Color(1.0, 0.95, 0.75, alpha), 1.4 * s, true)
 	# 箭头指向座位：右家向下、对家左上、左家向左、自己左下
 	var dirs := {0: Vector2(-0.7, 0.7), 1: Vector2(-1, 0),
 		2: Vector2(-0.7, -0.7), 3: Vector2(0, 1)}
 	var d: Vector2 = dirs.get(first_mark_seat, Vector2(-0.7, 0.7))
 	var tip := ac + d * 8
 	var perp := Vector2(-d.y, d.x)
-	cv.draw_line((ac - d * 7) * s, tip * s, Color(0.35, 0.20, 0.0), 2.6 * s, true)
+	cv.draw_line((ac - d * 7) * s, tip * s,
+		Color(0.35, 0.20, 0.0, alpha), 2.6 * s, true)
 	cv.draw_colored_polygon(PackedVector2Array([
 		(tip + d * 4) * s, (tip + perp * 4.5) * s, (tip - perp * 4.5) * s]),
-		Color(0.35, 0.20, 0.0))
-	_text_left(r.position.x + 47, center.y - 8, "首 出", 17, GOLD_LIGHT)
-	_text_left(r.position.x + 47, center.y + 10, names[first_mark_seat], 11,
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.92))
+		Color(0.35, 0.20, 0.0, alpha))
+	_text_left(-49 + 47, -8, "首 出", 17, _a(GOLD_LIGHT, alpha))
+	_text_left(-49 + 47, 10, names[first_mark_seat], 11,
+		Color(CREAM.r, CREAM.g, CREAM.b, 0.92 * alpha))
 	for i in 7:
 		var pts := [Vector2(-52, -22), Vector2(-30, -30), Vector2(6, -32),
 			Vector2(40, -26), Vector2(54, -4), Vector2(34, 26), Vector2(-44, 24)]
-		var a := 0.3 + 0.7 * absf(sin(time * 4.2 + i * 0.9))
-		_text(center.x + pts[i].x, center.y + pts[i].y, "✦", 9,
+		var a := (0.3 + 0.7 * absf(sin(time * 4.2 + i * 0.9))) * alpha
+		_text(pts[i].x, pts[i].y, "★", 9,
 			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, a))
+	cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+# ---------------- 发牌动画（DealAnimationView.swift 逐项搬） ----------------
+
+func _ease_out_cubic(v: float) -> float:
+	var t := clampf(v, 0.0, 1.0)
+	return 1.0 - pow(1.0 - t, 3.0)
+
+
+func _ease_in_out(v: float) -> float:
+	var t := clampf(v, 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
+
+
+func _ease_out_back(v: float) -> float:
+	var t := clampf(v, 0.0, 1.0)
+	var c := 1.70158
+	return 1.0 + (c + 1.0) * pow(t - 1.0, 3.0) + c * pow(t - 1.0, 2.0)
+
+
+func _bezier(from: Vector2, control: Vector2, to: Vector2,
+		t: float) -> Vector2:
+	var u := 1.0 - t
+	return from * (u * u) + control * (2.0 * u * t) + to * (t * t)
+
+
+func _kf(t: float, values: Array, times: Array) -> float:
+	# CAKeyframeAnimation 线性插值（values/times 等长，times 升序）
+	if t <= float(times[0]):
+		return float(values[0])
+	for i in range(1, times.size()):
+		if t <= float(times[i]):
+			var span := float(times[i]) - float(times[i - 1])
+			var p := 0.0 if span <= 0.0 else (t - float(times[i - 1])) / span
+			return lerpf(float(values[i - 1]), float(values[i]), p)
+	return float(values[values.size() - 1])
+
+
+func _pile_pos(seat: int) -> Vector2:
+	# pilePosition：左右内移避徽章，对家顶中
+	var side_x := minf(198.0, wp * 0.27)
+	match seat:
+		1:
+			return Vector2(side_x, hp * 0.38)
+		2:
+			return Vector2(wp / 2, maxf(130.0, hp * 0.26))
+		3:
+			return Vector2(wp - side_x, hp * 0.38)
+	return Vector2(wp / 2, _hand_top() - 66)
+
+
+func _draw_deal_card_centered(center: Vector2, cw: float, rot: float,
+		scale: float, alpha: float, rank: String, suit: String) -> void:
+	# 牌面贴预渲染纹理（_draw_card 缓存命中一次贴图），rank 空=牌背
+	if alpha <= 0.003:
+		return
+	cv.draw_set_transform(center * s, rot, Vector2(scale, scale))
+	if rank == "":
+		_draw_card_back(Rect2(-cw / 2, -cw * 0.71, cw, cw * 1.42), alpha)
+	else:
+		_draw_card(Rect2(-cw / 2, -cw * 0.71, cw, cw * 1.42),
+			rank, suit, alpha)
+	cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_dealing() -> void:
-	# 发牌约2.82s：中央牌堆逆时针连发四家（右->对->左->己）
-	var center := Vector2(wp / 2, hp * 0.44)
-	var cw := _card_w() * 0.62
-	_draw_card_back(Rect2(center.x - cw / 2, center.y - cw * 0.71, cw, cw * 1.42))
-	var targets := {0: Vector2(wp / 2, _hand_top() + 60),
-		1: _seat_center(1), 2: _seat_center(2), 3: _seat_center(3)}
-	var order := [3, 2, 1, 0]
-	for k in 16:
-		var t := deal_t / 2.82 * 16.0 - float(k)
-		if t < 0.0 or t > 1.0:
+	# 中央牌堆 (w/2, h*0.40) 逆时针连发己方→右→对→左，
+	# 己方牌面飞入抬高底排→理牌滑入， 三家落摞，级牌提示+首出标记
+	var deck := Vector2(wp / 2, hp * 0.40)
+	var t := deal_t
+	# 三家落摞（飞牌之下）：8 张牌背 36 宽随落牌逐张出现
+	for seat in [1, 2, 3]:
+		var center := _pile_pos(seat)
+		var rotation := deg_to_rad(-90.0 if seat == 1
+			else (90.0 if seat == 3 else 0.0))
+		for i in 8:
+			var needed := i * 4 + 1
+			var flight_index := (needed + 1) / 2 - 1
+			var appear := DEAL_START \
+				+ float(flight_index * 4 + seat) * DEAL_EMIT \
+				+ DEAL_FLIGHT + 0.03
+			var alpha := clampf((t - appear) / 0.08, 0.0, 1.0)
+			if alpha <= 0.0:
+				continue
+			var offset := float(i) - 3.5
+			var pos := center + Vector2(
+				offset * 2.0 if seat == 2 else offset * 10.0,
+				offset * 9.0 if seat == 2 else offset * 1.5)
+			_draw_deal_card_centered(pos, 36.0, rotation, 1.0, alpha, "", "")
+	# 飞牌 56 手：先算己方（z 50+index），再三家（z 60+emission*0.1）
+	var rects := _hand_rects()
+	var cw := _card_w()
+	for emission in DEAL_EMISSIONS:
+		var seat: int = [0, 3, 2, 1][emission % 4]
+		if seat != 0:
 			continue
-		var dst: Vector2 = targets[order[k % 4]]
-		var pos := center.lerp(dst, t)
-		pos.y -= sin(t * PI) * 30
-		_draw_card_back(Rect2(pos.x - cw / 2, pos.y - cw * 0.71, cw, cw * 1.42))
+		var flight_index := emission / 4
+		for pair in 2:
+			var index := flight_index * 2 + pair
+			if index >= hand.size():
+				continue
+			var start := DEAL_START + emission * DEAL_EMIT + pair * 0.035
+			if t < start:
+				continue
+			var final_pos: Vector2 = (rects[index] as Rect2).get_center()
+			var raised := Vector2(wp / 2 + (final_pos.x - wp / 2) * 0.97,
+				final_pos.y - 28)
+			var control := Vector2(
+				(deck.x + raised.x) / 2 + float(index % 3 - 1) * 26,
+				minf(deck.y, raised.y) - 46)
+			var tilt := deg_to_rad(float(index % 5 - 2) * 2.2)
+			var flight_end := start + DEAL_FLIGHT
+			var pos: Vector2
+			if t < flight_end:
+				pos = _bezier(deck, control, raised,
+					_ease_out_cubic((t - start) / DEAL_FLIGHT))
+			elif t < DEAL_SETTLE_START:
+				pos = raised
+			elif t < DEAL_SETTLE_END:
+				pos = raised.lerp(final_pos, _ease_in_out(
+					(t - DEAL_SETTLE_START)
+					/ (DEAL_SETTLE_END - DEAL_SETTLE_START)))
+			else:
+				pos = final_pos
+			var rot := _kf(t,
+				[deg_to_rad(-16.0), tilt, tilt, 0.0],
+				[start, flight_end, DEAL_SETTLE_START, DEAL_SETTLE_END])
+			var scale := _kf(t, [0.78, 1.17, 1.07, 1.07, 1.0],
+				[start, start + DEAL_FLIGHT / 2, flight_end,
+					DEAL_SETTLE_START, DEAL_SETTLE_END])
+			var dur := DEAL_SETTLE_END - start
+			var alpha := _kf(t, [0.0, 1.0, 1.0],
+				[start, start + dur * 0.02, DEAL_SETTLE_END])
+			_draw_deal_card_centered(pos, cw, rot, scale, alpha,
+				hand[index]["rank"], hand[index]["suit"])
+	for emission in DEAL_EMISSIONS:
+		var seat: int = [0, 3, 2, 1][emission % 4]
+		if seat == 0:
+			continue
+		var flight_index := emission / 4
+		var pair_count := 2 if flight_index < 13 else 1
+		for pair in pair_count:
+			var start := DEAL_START + emission * DEAL_EMIT + pair * 0.03
+			var dur := DEAL_FLIGHT + 0.04
+			if t < start or t > start + dur:
+				continue
+			var pile := _pile_pos(seat)
+			var fan := float(flight_index % 5 - 2) * 5.0
+			var target := pile + Vector2(
+				fan * 0.4 if seat == 2 else fan,
+				fan if seat == 2 else fan * 0.15)
+			var control := Vector2((deck.x + target.x) / 2,
+				minf(deck.y, target.y) - 52)
+			var end_rot := deg_to_rad(-90.0 if seat == 1
+				else (90.0 if seat == 3 else 0.0))
+			var flight_end := start + DEAL_FLIGHT
+			var pos := target
+			if t < flight_end:
+				pos = _bezier(deck, control, target,
+					_ease_out_cubic((t - start) / DEAL_FLIGHT))
+			var rot := _kf(t, [deg_to_rad(-18.0), end_rot, end_rot],
+				[start, flight_end, start + dur])
+			var scale := _kf(t, [0.80, 1.12, 1.0, 1.0],
+				[start, start + DEAL_FLIGHT / 2, flight_end, start + dur])
+			var alpha := _kf(t, [0.0, 1.0, 1.0, 0.0],
+				[start, start + dur * 0.05, flight_end, start + dur])
+			_draw_deal_card_centered(pos, 36.0, rot, scale, alpha, "", "")
+	# 中央牌堆：金色呼吸光圈 + 三层牌背 46 宽 ±5°，连发渐缩理牌淡出
+	var deck_alpha := _kf(t, [0.0, 1.0, 1.0, 0.0],
+		[0.0, 0.18, DEAL_SETTLE_START, DEAL_SETTLE_END])
+	if deck_alpha > 0.003:
+		var deck_scale := _kf(t, [0.7, 1.0, 0.86, 0.86],
+			[0.0, 0.18, DEAL_SETTLE_START, DEAL_SETTLE_END])
+		var pulse_p := fposmod(t / 0.52, 2.0)
+		if pulse_p > 1.0:
+			pulse_p = 2.0 - pulse_p
+		var ring_scale := lerpf(1.0, 1.07, _ease_in_out(pulse_p))
+		cv.draw_arc(deck * s, 45.0 * ring_scale * deck_scale * s, 0, TAU,
+			64, Color(GOLD.r, GOLD.g, GOLD.b, 0.45 * 0.75 * deck_alpha),
+			2.0 * deck_scale * s, true)
+		for i in 3:
+			var pos := deck + Vector2(float(i - 1) * 3.0,
+				float(1 - i) * 3.0) * deck_scale
+			_draw_deal_card_centered(pos, 46.0,
+				deg_to_rad(float(i - 1) * 5.0), deck_scale, deck_alpha,
+				"", "")
+	# 「发牌中…」胶囊：牌堆下方 +64，0.25 淡入、理牌前 0.25 淡出
+	var pill_alpha := _kf(t, [0.0, 1.0, 1.0, 0.0],
+		[0.0, 0.25, DEAL_SETTLE_START - 0.25, DEAL_SETTLE_START])
+	if pill_alpha > 0.003:
+		var tw := _text_w("发牌中…", 15)
+		var th := 15.0 * 1.25
+		var pill := Rect2(wp / 2 - (tw + 32) / 2,
+			hp * 0.40 + 64 - (th + 12) / 2, tw + 32, th + 12)
+		_rrect(pill, Color(0, 0, 0, 0.45 * pill_alpha),
+			Color(GOLD.r, GOLD.g, GOLD.b, 0.55 * pill_alpha),
+			1.0, pill.size.y / 2)
+		_text(wp / 2, hp * 0.40 + 64, "发牌中…", 15,
+			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, pill_alpha))
+	# 中央级牌提示：2.14 浮现放大，2.60 后淡出至 2.82
+	if t >= DEAL_LEVEL_START:
+		var p_alpha := _kf(t, [0.0, 1.0, 1.0, 0.0],
+			[DEAL_LEVEL_START, DEAL_LEVEL_START + 0.24, 2.60, DEAL_TOTAL])
+		var p_scale := _kf(t, [0.72, 1.0, 1.0],
+			[DEAL_LEVEL_START, DEAL_LEVEL_START + 0.24, DEAL_TOTAL])
+		if p_alpha > 0.003:
+			_draw_level_prompt(Vector2(wp / 2, hp * 0.42), p_scale, p_alpha)
+
+
+func _draw_level_prompt(center: Vector2, scale: float, alpha: float) -> void:
+	# levelPrompt 整图 308x124：深蓝面板金边 + 左白牌大红级牌 + 右文字
+	var rank_text := Guandan.rank_text(round_level)
+	cv.draw_set_transform(center * s, 0.0, Vector2(scale, scale))
+	var panel := Rect2(-154, -62, 308, 124)
+	_rrect(panel, Color(NAVY.r, NAVY.g, NAVY.b, 0.92 * alpha),
+		_a(GOLD, alpha), 1.6, 18)
+	var card := Rect2(-154 + 24, -62 + 18, 62, 88)
+	_grad_rect(card, Color(1, 1, 1, alpha),
+		Color(0.96, 0.94, 0.88, alpha), 10)
+	_rrect(card, Color(0, 0, 0, 0), _a(GOLD, alpha), 1.6, 10)
+	_text(card.get_center().x, card.position.y + 8 + 20, rank_text, 40,
+		Color(0.85, 0.10, 0.16, alpha))
+	_text(card.get_center().x, card.position.y + 52 + 11, "♥", 22,
+		Color(0.85, 0.10, 0.16, alpha))
+	var bw := _text_w("级牌", 11) + 14
+	var badge := Rect2(card.position.x + card.size.x - bw + 6,
+		card.position.y - 6, bw, 11 * 1.25 + 4)
+	_rrect(badge, Color(0.96, 0.45, 0.07, alpha), Color(0, 0, 0, 0),
+		0, badge.size.y / 2)
+	_text(badge.get_center().x, badge.get_center().y, "级牌", 11,
+		Color(1, 1, 1, alpha))
+	_text_left(-154 + 104, -62 + 32 + 13, "本局打 " + rank_text, 26,
+		_a(GOLD_LIGHT, alpha))
+	_text_left(-154 + 104, -62 + 72 + 8, "逢人配 ♥" + rank_text, 16,
+		_a(CREAM, alpha))
+	cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 # ---------------- 覆盖层 ----------------
@@ -3186,16 +3878,28 @@ func _draw_dealing() -> void:
 func _draw_overlay() -> void:
 	if hp > wp:
 		return
-	match overlay:
-		"settings":
-			_draw_settings()
-		"rules":
-			_draw_rules()
-		"changelog":
-			_draw_changelog()
-		"lan":
-			_draw_lan()
-	# 粒子最上层
+	if overlay != "":
+		cv.draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, 0.45))
+		var e := _ease_out_cubic(clampf(overlay_t, 0.0, 1.0))
+		var sc := lerpf(0.92, 1.0, e) if not overlay_closing \
+			else lerpf(0.96, 1.0, e)
+		var center := Vector2(wp / 2, hp / 2)
+		cv.modulate.a = clampf(overlay_t * 1.6, 0.0, 1.0)
+		cv.draw_set_transform(center * s * (1.0 - sc), 0.0,
+			Vector2(sc, sc))
+		match overlay:
+			"settings":
+				_draw_settings()
+			"rules":
+				_draw_rules()
+			"changelog":
+				_draw_changelog()
+			"lan":
+				_draw_lan()
+		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		cv.modulate.a = 1.0
+	if announce_show:
+		_draw_announce()
 	for p in particles:
 		var life: float = p["life"]
 		var max_life: float = p["max"]
@@ -3217,35 +3921,201 @@ func _draw_overlay() -> void:
 		_draw_fx()
 
 
+func _draw_announce() -> void:
+	# 更新公告（照 iOS：遮罩不可点关、大小王、金粒子、知道了）
+	cv.draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, 0.62))
+	var e := _ease_out_back(clampf(announce_t, 0.0, 1.0))
+	var sc := lerpf(0.82, 1.0, e)
+	var center := Vector2(wp / 2, hp / 2)
+	cv.modulate.a = clampf(announce_t * 1.8, 0.0, 1.0)
+	cv.draw_set_transform(center * s * (1.0 - sc) + Vector2(0, (1.0 - e) * 28 * s),
+		0.0, Vector2(sc, sc))
+	var pw := minf(660.0, wp - 56)
+	var ph := minf(300.0, hp - 32)
+	var panel := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+	_shadow(panel, Color(0, 0, 0, 0.65), 26, 12)
+	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 26)
+	# 顶部金色光晕呼吸
+	var glow_a := 0.22 + 0.12 * (0.5 + 0.5 * sin(time * TAU / 3.2))
+	cv.draw_circle(P(panel.get_center().x, panel.position.y + 10), 150 * s,
+		Color(GOLD.r, GOLD.g, GOLD.b, glow_a * 0.16))
+	_rrect(panel, Color(0, 0, 0, 0), GOLD, 2.4, 26)
+	_rrect(panel.grow(-6), Color(0, 0, 0, 0),
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.45), 1, 20)
+	for corner in [Vector2(14, 14), Vector2(pw - 14, 14),
+			Vector2(14, ph - 14), Vector2(pw - 14, ph - 14)]:
+		_text(panel.position.x + corner.x, panel.position.y + corner.y,
+			"◆", 13, GOLD_LIGHT)
+	# 30 颗确定性金粒子
+	for i in 30:
+		var px := panel.position.x + 24 + fmod(i * 173.31, pw - 48)
+		var py := panel.position.y + 20 + fmod(i * 97.77, ph - 40)
+		var tw := 0.35 + 0.65 * (0.5 + 0.5 * sin(time * 2.2 + i * 1.7))
+		cv.draw_circle(P(px, py), (1.4 + fmod(i * 0.9, 1.8)) * s,
+			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.55 * tw))
+	var hy := panel.position.y + 52
+	for side in [-1, 1]:
+		var c := Vector2(panel.get_center().x + side * (pw / 2 - 58), hy)
+		cv.draw_set_transform((c + Vector2(0, 4)) * s * sc
+			+ center * s * (1.0 - sc) + Vector2(0, (1.0 - e) * 28 * s),
+			deg_to_rad(11.0 * side), Vector2(sc, sc))
+		_draw_card(Rect2(-23, -32.7, 46, 65.3),
+			"大王" if side > 0 else "小王", "", 1.0, true, false, false)
+		cv.draw_set_transform(center * s * (1.0 - sc)
+			+ Vector2(0, (1.0 - e) * 28 * s), 0.0, Vector2(sc, sc))
+	_text(panel.get_center().x, hy - 8,
+		"一起来掼蛋 " + APP_VERSION + " 更新公告", 25, GOLD_LIGHT)
+	var cap_w := _text_w(APP_VERSION, 13) + 24
+	var cap := Rect2(panel.get_center().x - cap_w - 8, hy + 14, cap_w, 22)
+	_grad_rect(cap, GOLD_LIGHT, GOLD, 11)
+	_text(cap.get_center().x, cap.get_center().y, APP_VERSION, 13,
+		Color(0.35, 0.20, 0.0))
+	_text_left(cap.position.x + cap_w + 8, hy + 25, "新版本来啦", 13.5, CREAM)
+	# 条目：日志那一句
+	var iy := panel.position.y + 128
+	cv.draw_circle(P(panel.position.x + 51, iy), 21 * s,
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.20))
+	cv.draw_arc(P(panel.position.x + 51, iy), 21 * s, 0, TAU, 40,
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
+	cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy + 8) * s),
+		"🎉", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
+	_text_left(panel.position.x + 86, iy, "一起来掼蛋 V1.0 首发", 16.5, CREAM)
+	_text(panel.position.x + pw - 40, iy, "◆", 8, GOLD)
+	_text(panel.get_center().x, panel.position.y + ph - 92,
+		"祝打牌愉快，头游常伴！", 15, GOLD_LIGHT)
+	_text(panel.get_center().x, panel.position.y + ph - 72,
+		"◆  ◆  ◆", 12, CREAM)
+	var breathe := 1.0 + 0.03 * (0.5 + 0.5 * sin(time * TAU / 3.2))
+	var btn_w := (64 * 2 + _text_w("知道了", 19)) * breathe
+	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 58, btn_w, 46)
+	_navy_gold_btn(br, true)
+	_text(br.get_center().x, br.get_center().y, "知道了", 19,
+		Color(0.25, 0.15, 0.0))
+	_add_btn("announce_ok", br)
+	cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	cv.modulate.a = 1.0
+
 func _draw_fx() -> void:
-	# ComboFxView 炸弹：火光核心+冲击波环+火星+大字（中心 h*0.38）
-	var center := Vector2(wp / 2, hp * 0.38)
+	if fx_t < 0.0 or fx_t > 1.15:
+		return
 	var t := fx_t
-	var power := minf(1.45, 0.75 + fx_count * 0.11)
-	if t < 0.85:
-		var core_a := 0.85 * clampf(1.0 - t / 0.85, 0.0, 1.0)
-		var core_r := 92 * power * (0.25 + 1.45 * clampf(t / 0.85, 0, 1))
-		cv.draw_circle(fx_origin * s, core_r * s, Color(1, 0.55, 0.12, core_a * 0.35))
-		cv.draw_circle(fx_origin * s, core_r * 0.55 * s, Color(1, 0.75, 0.25, core_a))
-		for ring in 2:
-			var rt := clampf((t - ring * 0.13) / 0.8, 0.0, 1.0)
-			if rt > 0.0:
-				var reach := (3.4 + power * 1.6) - ring * 0.7
-				var rr := 60.0 * (0.4 + (reach - 0.4) * rt)
-				cv.draw_arc(fx_origin * s, rr * s, 0, TAU, 64,
-					Color(1, 0.72, 0.20, 0.95 * (1 - rt)) if ring == 0
-					else Color(1, 0.45, 0.10, 0.8 * (1 - rt)),
-					(7.0 if ring == 0 else 4.0) * s, true)
-	# 大字 58+min(22,count*3)，深蓝描边金字
-	var fs := 58 + minf(22.0, fx_count * 3)
-	var a := clampf(t / 0.16, 0.0, 1.0) * clampf((1.15 - t) / 0.25, 0.0, 1.0)
-	var sc := 0.42 + 0.72 * clampf(t / 0.35, 0.0, 1.0)
-	if t > 0.35:
-		sc = 1.14 - 0.14 * clampf((t - 0.35) / 0.2, 0.0, 1.0)
-	for off in [Vector2(2.5, 0), Vector2(-2.5, 0), Vector2(0, 2.5), Vector2(0, -2.5)]:
-		_text(center.x + off.x, center.y + off.y, fx_text, fs * sc,
-			Color(0.10, 0.16, 0.34, a))
-	_text(center.x, center.y, fx_text, fs * sc, Color(1.0, 0.80, 0.28, a))
+	var center := Vector2(wp / 2, hp * 0.38)
+	var fade := clampf(1.0 - maxf(0.0, t - 0.72) / 0.43, 0.0, 1.0)
+	var grow := _ease_out_back(clampf(t / 0.30, 0.0, 1.0))
+	match fx_kind:
+		"jokerBomb":
+			# 全屏金光 + 12 放射线
+			cv.draw_rect(R(0, 0, wp, hp),
+				Color(1.0, 0.82, 0.30, 0.30 * fade * clampf(t / 0.15, 0, 1)))
+			for i in 12:
+				var ang := TAU * i / 12.0 + t * 0.6
+				var len := lerpf(60.0, 560.0, _ease_out_cubic(clampf(t / 0.5, 0, 1)))
+				cv.draw_line(PV(center), PV(center + Vector2(cos(ang), sin(ang)) * len),
+					Color(1.0, 0.85, 0.35, 0.75 * fade), 5.0 * s, true)
+			_fx_ring(center, t, fade, Color(1.0, 0.85, 0.35))
+		"bomb":
+			# 火光冲击波
+			var fr := lerpf(30.0, 190.0 + fx_count * 14.0,
+				_ease_out_cubic(clampf(t / 0.45, 0, 1)))
+			for i in 3:
+				cv.draw_circle(PV(center), (fr - i * 26.0) * s,
+					Color(1.0, 0.45 - i * 0.08, 0.10, (0.30 - i * 0.08) * fade))
+			_fx_ring(center, t, fade, Color(1.0, 0.55, 0.15))
+			_fx_ring(center, maxf(0.0, t - 0.12), fade, Color(1.0, 0.80, 0.30))
+		"sflush":
+			# 金色流光带 + 花色升腾
+			_fx_band(center, t, fade, Color(1.0, 0.80, 0.25))
+			var glyph: String = {"spade": "♠", "heart": "♥",
+				"club": "♣", "diamond": "♦"}.get(fx_suit, "★")
+			for i in 9:
+				var x := center.x + (i - 4) * 44.0
+				var y := center.y + 70.0 - _ease_out_cubic(clampf(t / 0.9, 0, 1)) * (120.0 + (i % 3) * 26.0)
+				_text(x, y, glyph, 26, Color(1.0, 0.84, 0.35,
+					0.85 * fade))
+		"straight":
+			_fx_band(center, t, fade, Color(0.35, 0.85, 0.80))
+		"trioSeq":
+			# 金属板砸落
+			var drop := _ease_out_cubic(clampf(t / 0.34, 0, 1))
+			var plate_w := minf(wp * 0.46, 380.0)
+			var plate := Rect2(center.x - plate_w / 2, center.y - 59 - (1.0 - drop) * 120.0,
+				plate_w, 118)
+			_shadow(plate, Color(0, 0, 0, 0.5 * fade), 14, 8)
+			_grad_rect(plate, Color(0.72, 0.76, 0.82, 0.96 * fade),
+				Color(0.38, 0.42, 0.50, 0.96 * fade), 14)
+			_rrect(plate, Color(0, 0, 0, 0),
+				Color(1.0, 0.82, 0.35, 0.95 * fade), 3.0, 18)
+			for bx in [-168.0, 168.0]:
+				for by in [-34.0, 34.0]:
+					cv.draw_circle(PV(Vector2(center.x + bx, plate.get_center().y + by)),
+						5.0 * s, Color(0.25, 0.28, 0.34, fade))
+			if t > 0.34:
+				_fx_ring(Vector2(center.x, center.y + 52), t - 0.34, fade,
+					Color(0.80, 0.85, 0.92))
+		"pairSeq":
+			# 三色光弧
+			var cols := [Color(1.0, 0.78, 0.28), Color(0.55, 0.90, 1.0),
+				Color(1.0, 0.55, 0.65)]
+			for i in 3:
+				var rr := (86.0 + i * 30.0) * grow
+				cv.draw_arc(PV(center), rr * s, PI * 1.05 + t * 0.5,
+					PI * 1.95 + t * 0.5, 48,
+					Color(cols[i].r, cols[i].g, cols[i].b, 0.9 * fade),
+					7.0 * s, true)
+				cv.draw_arc(PV(center), rr * s, PI * 0.05 + t * 0.5,
+					PI * 0.95 + t * 0.5, 48,
+					Color(cols[i].r, cols[i].g, cols[i].b, 0.55 * fade),
+					7.0 * s, true)
+	# 大字（字号照 iOS：天王炸76/同花顺64/钢板三连对60/顺子52/炸弹公式）
+	var size := 52.0
+	match fx_kind:
+		"jokerBomb": size = 76.0
+		"sflush": size = 64.0
+		"trioSeq", "pairSeq": size = 60.0
+		"straight": size = 52.0
+		"bomb": size = 58.0 + minf(22.0, fx_count * 3.0)
+	size *= grow
+	if size > 4:
+		var ink := Color(1.0, 0.86, 0.38, fade)
+		if fx_kind == "straight":
+			ink = Color(0.55, 0.95, 0.88, fade)
+		elif fx_kind == "trioSeq":
+			ink = Color(0.16, 0.18, 0.24, fade)
+		_text(center.x + 2, center.y + 2, fx_text, size,
+			Color(0.35, 0.05, 0.02, 0.75 * fade))
+		_text(center.x, center.y, fx_text, size, ink)
+
+
+func _fx_ring(center: Vector2, t: float, fade: float, col: Color) -> void:
+	var rr := lerpf(40.0, 330.0, _ease_out_cubic(clampf(t / 0.55, 0, 1)))
+	cv.draw_arc(PV(center), rr * s, 0, TAU, 72,
+		Color(col.r, col.g, col.b, 0.8 * fade * clampf(1.0 - t / 0.8, 0, 1)),
+		6.0 * s, true)
+
+
+func _fx_band(center: Vector2, t: float, fade: float, col: Color) -> void:
+	# 横贯流光带：斜带扫过 + 上下细线
+	var sweep := lerpf(-wp * 0.6, wp * 0.6, _ease_out_cubic(clampf(t / 0.65, 0, 1)))
+	for i in 5:
+		var off := sweep - i * 46.0
+		var pts := PackedVector2Array([
+			PV(Vector2(center.x + off - 130, center.y + 66)),
+			PV(Vector2(center.x + off + 60, center.y - 66)),
+			PV(Vector2(center.x + off + 130, center.y - 66)),
+			PV(Vector2(center.x + off - 60, center.y + 66))])
+		cv.draw_colored_polygon(pts,
+			Color(col.r, col.g, col.b, (0.30 - i * 0.05) * fade))
+	for dy in [-58.0, 58.0]:
+		cv.draw_line(PV(Vector2(60, center.y + dy)),
+			PV(Vector2(wp - 60, center.y + dy)),
+			Color(col.r, col.g, col.b, 0.65 * fade), 2.5 * s, true)
+
+func _shadow(r: Rect2, col: Color, radius: float, dy: float) -> void:
+	for i in 3:
+		var rr := Rect2(r.position + Vector2(0, dy * (0.4 + i * 0.3)),
+			r.size).grow(i * 3.0)
+		_rrect(rr, Color(col.r, col.g, col.b, col.a * (0.35 - i * 0.1)),
+			Color(0, 0, 0, 0), 0, radius + i * 3.0)
 
 
 func _glass_row(r: Rect2, radius: float = 26.0) -> void:
@@ -3263,24 +4133,25 @@ func _toggle(c: Vector2, on: bool) -> void:
 	cv.draw_circle(P(kx, c.y), 13.5 * s, Color.WHITE)
 
 
+func _clip_y(r: Rect2, top: float, bot: float) -> Rect2:
+	var y0 := maxf(r.position.y, top)
+	var y1 := minf(r.position.y + r.size.y, bot)
+	return Rect2(r.position.x, y0, r.size.x, maxf(0.0, y1 - y0))
+
+
 func _draw_settings() -> void:
-	var panel := _settings_panel()
-	# GlassPanel 边框（毛玻璃底由 frost 节点画）
-	_rrect(panel, Color(0, 0, 0, 0),
-		Color(1.0, 0.88, 0.50, 0.95), 1.5, 30)
-	_rrect(panel.grow(-2), Color(0, 0, 0, 0),
-		Color(1, 1, 1, 0.14), 1, 28)
+	# 遮罩压住首页漂浮牌
+	cv.draw_rect(Rect2(0, 0, W, H), Color(0.01, 0.08, 0.12, 0.55))
+	var m := _settings_metrics()
+	var panel: Rect2 = m["panel"]
+	settings_scroll = clampf(settings_scroll, 0, float(m["max_scroll"]))
 	var ix := panel.position.x + 18
-	var iw := panel.size.x - 36
-	# header 高30：装饰线 ◆ 设置24 ◆ 装饰线
-	var hy := panel.position.y + 14 + 15
-	_ornament(ix + (iw / 2 - 54) / 2, hy, iw / 2 - 54, true)
-	_text(panel.get_center().x - 42, hy, "◆", 10, GOLD)
-	_text(panel.get_center().x, hy, "设置", 24, GOLD_LIGHT)
-	_text(panel.get_center().x + 42, hy, "◆", 10, GOLD)
-	_ornament(ix + iw - (iw / 2 - 54) / 2, hy, iw / 2 - 54, false)
-	# 内容区（可滚动，裁切近似：超出面板不画）
-	var cy := panel.position.y + 14 + 30 + 10 - settings_scroll
+	var iw: float = m["iw"]
+	var view_top := panel.position.y + 14 + 30 + 10
+	var view_h: float = m["view_h"]
+	var view_bot := view_top + view_h
+	# 内容（滚动，视口外靠上下遮罩裁切，不整行显隐）
+	var cy := view_top + 2 - settings_scroll
 	var rows := [
 		[["set_bgm", "背景音乐", "牌桌背景乐", "music", set_bgm],
 			["set_sfx", "音效与人物语音", "出牌与台词", "speaker", set_sfx]],
@@ -3292,91 +4163,111 @@ func _draw_settings() -> void:
 		for i in 2:
 			var d: Array = row[i]
 			var r := Rect2(ix + i * (col_w + 10), cy, col_w, 52)
-			if r.position.y > panel.position.y + 40 and \
-					r.position.y < panel.position.y + panel.size.y - 60:
-				_glass_row(r, 26)
-				_settings_icon(Vector2(r.position.x + 14 + 16, cy + 26), d[3])
-				_text_left(r.position.x + 14 + 32 + 10, cy + 19, d[1], 16, CREAM)
-				_text_left(r.position.x + 14 + 32 + 10, cy + 38, d[2], 11,
+			if r.position.y + 52 > view_top and r.position.y < view_bot:
+				_glass_row(_clip_y(r, view_top, view_bot), 26)
+				_settings_icon(Vector2(r.position.x + 30, cy + 26), d[3])
+				_text_left(r.position.x + 56, cy + 19, d[1], 16, CREAM)
+				_text_left(r.position.x + 56, cy + 38, d[2], 11,
 					Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
-				_toggle(Vector2(r.position.x + col_w - 14 - 25.5, cy + 26), d[4])
-				_add_btn(d[0], r)
-		cy += 52 + 10
-	# 滑杆行
+				_toggle(Vector2(r.position.x + col_w - 39.5, cy + 26), d[4])
+				if r.get_center().y > view_top and r.get_center().y < view_bot:
+					_add_btn(d[0], r)
+		cy += 62
 	var sr := Rect2(ix, cy, iw, 52)
-	if sr.position.y > panel.position.y + 40 and \
-			sr.position.y < panel.position.y + panel.size.y - 60:
-		_glass_row(sr, 26)
-		_settings_icon(Vector2(ix + 14 + 16, cy + 26), "slider")
-		_text_left(ix + 14 + 32 + 10, cy + 19, "出牌按钮与闹钟大小", 16, CREAM)
-		_text_left(ix + 14 + 32 + 10, cy + 38, "70% – 130%", 11,
+	if sr.position.y + 52 > view_top and sr.position.y < view_bot:
+		_glass_row(_clip_y(sr, view_top, view_bot), 26)
+		_settings_icon(Vector2(ix + 30, cy + 26), "slider")
+		_text_left(ix + 56, cy + 19, "出牌按钮与闹钟大小", 16, CREAM)
+		_text_left(ix + 56, cy + 38, "70% – 130%", 11,
 			Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
 		var track := _slider_rect()
+		track.position.y = cy + 26
 		cv.draw_line(P(track.position.x, cy + 26),
 			P(track.position.x + track.size.x, cy + 26),
 			Color(1, 1, 1, 0.3), 4 * s, true)
-		var t := (set_scale - 70.0) / 60.0
+		var tt := (set_scale - 70.0) / 60.0
 		cv.draw_line(P(track.position.x, cy + 26),
-			P(track.position.x + track.size.x * t, cy + 26), GOLD, 4 * s, true)
-		cv.draw_circle(P(track.position.x + track.size.x * t, cy + 26),
+			P(track.position.x + track.size.x * tt, cy + 26), GOLD, 4 * s, true)
+		cv.draw_circle(P(track.position.x + track.size.x * tt, cy + 26),
 			13 * s, Color.WHITE)
-		_text(ix + iw - 14 - 28, cy + 26, str(int(set_scale)) + "%", 17, GOLD_LIGHT)
-		_add_btn("scale_slider", Rect2(track.position.x - 14, cy + 6,
-			track.size.x + 28, 40))
-	cy += 52 + 10
-	# 牌桌背景选择
-	var bg_h := 12 + 32 + 8 + 2 * 78 + 12
+		_text(ix + iw - 42, cy + 26, str(int(set_scale)) + "%", 17, GOLD_LIGHT)
+		if sr.get_center().y > view_top and sr.get_center().y < view_bot:
+			_add_btn("scale_slider", Rect2(track.position.x - 14, cy + 6,
+				track.size.x + 28, 40))
+	cy += 62
+	# 牌桌背景：4 列网格，行数按 bg_options 数据自适应
+	var bg_h: float = m["bg_h"]
 	var br := Rect2(ix, cy, iw, bg_h)
-	br.size.y = minf(br.size.y, panel.position.y + panel.size.y - 62 - cy)
-	if br.position.y < panel.position.y + panel.size.y - 60 and br.size.y > 40:
-		_glass_row(br, 26)
-		_settings_icon(Vector2(ix + 14 + 16, cy + 12 + 16), "photo")
-		_text_left(ix + 14 + 32 + 10, cy + 12 + 11, "牌桌背景", 16, CREAM)
+	if br.position.y + bg_h > view_top and br.position.y < view_bot:
+		_glass_row(_clip_y(br, view_top, view_bot), 26)
+		if cy + 12 > view_top:
+			_settings_icon(Vector2(ix + 30, cy + 28), "photo")
+			_text_left(ix + 56, cy + 23, "牌桌背景", 16, CREAM)
 		var cur_name := ""
 		for o in bg_options:
 			if o[0] == set_bg:
 				cur_name = o[1]
-		_text_left(ix + 14 + 32 + 10, cy + 12 + 27, "当前：" + cur_name, 11,
-			Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
-		var grid_y := cy + 12 + 32 + 8
-		var col_w2 := (iw - 28 - 8 * 4) / 5
+		if cy + 12 > view_top:
+			_text_left(ix + 56, cy + 39, "当前：" + cur_name, 11,
+				Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
+		var grid_y := cy + 52
+		var col_w2: float = m["col_w"]
+		var thumb_h: float = m["thumb_h"]
+		var cell_h: float = m["cell_h"]
 		for i in bg_options.size():
-			var col := i % 5
-			var rowi := i / 5
+			var col := i % 4
+			var rowi := i / 4
 			var tr := Rect2(ix + 14 + col * (col_w2 + 8),
-				grid_y + rowi * 78, col_w2, col_w2 * 9.0 / 16.0)
-			if tr.position.y > panel.position.y + panel.size.y - 62:
+				grid_y + rowi * (cell_h + 8), col_w2, thumb_h)
+			if tr.position.y + cell_h < view_top or tr.position.y > view_bot - 6:
 				continue
+			var tr_draw := _clip_y(tr, view_top, view_bot)
 			var oid: String = bg_options[i][0]
-			if oid == "classic":
-				_grad_rect(tr, NAVY_LIGHT, NAVY_DEEP, 8)
-			elif tex_bgs.has(oid):
-				_draw_tex_fill(tex_bgs[oid], tr, 1.0, 8)
+			if not tex_bgs.has(oid) or tex_bgs[oid] == null:
+				_grad_rect(tr_draw, NAVY_LIGHT, NAVY_DEEP, 8)
+			else:
+				_draw_tex_fill(tex_bgs[oid], tr_draw, 1.0, 8)
 			var sel := oid == set_bg
-			_rrect(tr, Color(0, 0, 0, 0),
+			_rrect(tr_draw, Color(0, 0, 0, 0),
 				GOLD if sel else Color(1, 1, 1, 0.22), 2.5 if sel else 1, 8)
 			if sel:
-				cv.draw_circle(P(tr.position.x + tr.size.x - 11, tr.position.y + 11),
-					8 * s, GOLD)
+				cv.draw_circle(P(tr.position.x + tr.size.x - 11,
+					tr.position.y + 11), 8 * s, Color(0, 0, 0, 0.55))
 				_text(tr.position.x + tr.size.x - 11, tr.position.y + 11,
-					"✓", 11, Color(0.25, 0.15, 0.0))
-			_text(tr.get_center().x, tr.position.y + tr.size.y + 11,
-				bg_options[i][1], 11, GOLD_LIGHT if sel
-				else Color(CREAM.r, CREAM.g, CREAM.b, 0.75))
-			_add_btn("bg_" + oid, Rect2(tr.position, Vector2(col_w2, 74)))
+					"✓", 11, GOLD_LIGHT)
+			if tr.position.y + thumb_h + 18 < view_bot:
+				_text(tr.get_center().x, tr.position.y + thumb_h + 4 + 7,
+					bg_options[i][1], 11, GOLD_LIGHT if sel
+					else Color(CREAM.r, CREAM.g, CREAM.b, 0.75))
+			if tr.get_center().y > view_top and tr.get_center().y < view_bot:
+				_add_btn("bg_" + oid,
+					Rect2(tr.position, Vector2(col_w2, cell_h)))
 	cy += bg_h + 10
-	if cy < panel.position.y + panel.size.y - 70:
-		_text(panel.get_center().x, cy + 10,
-			"滑杆同时缩放出牌操作组和四位玩家的倒计时闹钟，操作组固定居中、己方回合才显示。",
-			12, Color(CREAM.r, CREAM.g, CREAM.b, 0.65))
-		_text(panel.get_center().x, cy + 28,
-			"（毛玻璃效果仿液态玻璃）",
-			11, Color(CREAM.r, CREAM.g, CREAM.b, 0.5))
-	# 内容区裁切：关闭按钮下方不露滚动内容
-	cv.draw_rect(R(panel.position.x + 4, panel.position.y + panel.size.y - 62,
-		panel.size.x - 8, 48), Color(0.03, 0.10, 0.20, 0.96))
-	# 关闭按钮高42 金色胶囊
-	var close_r := Rect2(ix, panel.position.y + panel.size.y - 14 - 42, iw, 42)
+	for ln in _wrap("滑杆同时缩放出牌操作组和四位玩家的倒计时闹钟，操作组固定居中、己方回合才显示。",
+			12, iw - 16):
+		if cy + 8 > view_top and cy < view_bot:
+			_text(panel.get_center().x, cy + 8, ln, 12,
+				Color(CREAM.r, CREAM.g, CREAM.b, 0.65))
+		cy += 15
+	# 视口上下裁切遮罩（面板底色近似），再画边框/标题/关闭
+	cv.draw_rect(R(panel.position.x + 3, panel.position.y + 3,
+		panel.size.x - 6, view_top - panel.position.y - 3),
+		Color(0.03, 0.10, 0.20, 0.97))
+	cv.draw_rect(R(panel.position.x + 3, view_bot,
+		panel.size.x - 6, panel.position.y + panel.size.y - view_bot - 3),
+		Color(0.03, 0.10, 0.20, 0.97))
+	_rrect(panel, Color(0, 0, 0, 0),
+		Color(1.0, 0.88, 0.50, 0.95), 1.5, 30)
+	_rrect(panel.grow(-2), Color(0, 0, 0, 0),
+		Color(1, 1, 1, 0.14), 1, 28)
+	var hy := panel.position.y + 29
+	var seg := iw / 2 - 54
+	_ornament(ix + seg / 2, hy, seg, true)
+	_text(panel.get_center().x - 42, hy, "◆", 10, GOLD)
+	_text(panel.get_center().x, hy, "设置", 24, GOLD_LIGHT)
+	_text(panel.get_center().x + 42, hy, "◆", 10, GOLD)
+	_ornament(ix + iw - seg / 2, hy, seg, false)
+	var close_r := Rect2(ix, panel.position.y + panel.size.y - 56, iw, 42)
 	_rrect(close_r, GOLD, Color(0, 0, 0, 0), 0, 21)
 	_rrect(Rect2(close_r.position, Vector2(close_r.size.x, close_r.size.y * 0.55)),
 		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.55),
@@ -3384,7 +4275,6 @@ func _draw_settings() -> void:
 	_text(close_r.get_center().x, close_r.get_center().y, "关闭", 17,
 		Color(0.25, 0.15, 0.0))
 	_add_btn("close_overlay", close_r)
-
 
 func _settings_icon(c: Vector2, kind: String) -> void:
 	cv.draw_circle(c * s, 16 * s, Color(GOLD.r, GOLD.g, GOLD.b, 0.16))
@@ -3395,13 +4285,47 @@ func _settings_icon(c: Vector2, kind: String) -> void:
 
 func _panel_header(panel: Rect2, title: String) -> void:
 	var hy := panel.position.y + 16 + 15
-	_ornament(panel.position.x + panel.size.x * 0.26, hy,
-		panel.size.x * 0.38, true)
-	_text(panel.get_center().x - _text_w(title, 24) / 2 - 18, hy, "◆", 10, GOLD)
-	_text(panel.get_center().x, hy, title, 24, GOLD_LIGHT)
-	_text(panel.get_center().x + _text_w(title, 24) / 2 + 18, hy, "◆", 10, GOLD)
-	_ornament(panel.position.x + panel.size.x * 0.74, hy,
-		panel.size.x * 0.38, false)
+	var tw := _text_w(title, 24)
+	var cx := panel.get_center().x
+	var seg_l := cx - tw / 2 - 34 - (panel.position.x + 28)
+	var seg_r := panel.position.x + panel.size.x - 28 - (cx + tw / 2 + 34)
+	if seg_l > 20:
+		_ornament(panel.position.x + 28 + seg_l / 2, hy, seg_l, true)
+	if seg_r > 20:
+		_ornament(cx + tw / 2 + 34 + seg_r / 2, hy, seg_r, false)
+	_text(cx - tw / 2 - 18, hy, "◆", 10, GOLD)
+	_text(cx, hy, title, 24, GOLD_LIGHT)
+	_text(cx + tw / 2 + 18, hy, "◆", 10, GOLD)
+
+func _rules_sections() -> Array:
+	return [
+		["基本玩法", "person", ["四人两副牌（108 张），对家为一队，每人 27 张。",
+			"轮流出牌，逆时针进行，下家在右手边；先出完者为头游，其后依次二游、三游、末游。",
+			"快速一局只打一副牌立即结算；完整对局从打 2 开始升级，一路打到过 A 分胜负。"]],
+		["牌型", "stack", ["单张 / 对子 / 三张 / 三带二（三带二要整手出）。",
+			"顺子：5 张连续，A 可作最大，也可作最小（如 A 2 3 4 5）。",
+			"连对：3 对连续；钢板：2 组连续三张。",
+			"普通牌型只能管同类型、同张数的牌，比大小看主牌点数；炸弹可以管一切普通牌型。"]],
+		["大小顺序", "sort", ["单张大小：大王 > 小王 > 级牌 > A > K > Q > J > 10 > … > 3 > 2（级牌除外时）。",
+			"炸弹大小：4 张炸弹 < 5 张 < 同花顺 < 6 张 < 7 张 < 8 张 < 天王炸（4 张王）。",
+			"同张数炸弹之间比点数；同花顺按主牌点数比大小。"]],
+		["逢人配", "sparkle", ["红桃级牌是「逢人配」，是百搭牌，可以代替除大小王外的任意一张牌，凑对子、顺子、炸弹都可以。",
+			"逢人配单独打出时按级牌本身计算。"]],
+		["进贡与抗贡", "gift", ["上一局末游向头游进贡一张最大的牌（逢人配除外）；双下时两名输家各进一张最大的牌，大牌给头游、小牌给二游。",
+			"赢家回一张不大于 10 的小牌给进贡者（还贡）；没有不大于 10 的牌时回最小的一张。",
+			"进贡方手中有两张大王可以抗贡（双下时两名输家合计两张大王也可抗贡），免除进贡；无人进贡时由头游先出。",
+			"进贡的人先出牌（双贡时进大牌的人先出）。"]],
+		["升级与打 A", "chart", ["双下（包揽头游、二游）：升 3 级；头游 + 三游：升 2 级；头游 + 末游：升 1 级。",
+			"从打 2 开始逐级上升，打到 A 时必须拿到头游且对家不是末游才能过 A 获胜，否则继续打 A。",
+			"三把不过 A 则退回打 2 重新开始（以游戏内结算提示为准）。"]],
+		["接风", "wind", ["头游出完最后一手牌无人管得起时，由其对家接风领出下一轮。",
+			"若对家也已出完，则由下家领出。"]],
+		["操作小贴士", "hand", ["滑动手牌可连续选牌，点按切换，点空白处取消选择。",
+			"按住牌桌空白处不放，手牌变半透明、倒计时和操作按钮隐藏，方便看牌桌，松开恢复。",
+			"花色按钮一键选取该花色的同花顺；「理牌」按牌型分组显示。",
+			"出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 15 秒，超时自动处理。",
+			"托管后由 AI 代打，点中央「取消托管」大字或右下「托管中」按钮随时接管。"]],
+	]
 
 
 func _draw_rules() -> void:
@@ -3412,31 +4336,7 @@ func _draw_rules() -> void:
 	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 22)
 	_rrect(panel, Color(0, 0, 0, 0), GOLD, 1.8, 22)
 	_panel_header(panel, "掼蛋规则")
-	var sections := [
-		["基本玩法", ["四人两副牌（108 张），对家为一队，每人 27 张。",
-			"轮流出牌，逆时针进行，下家在右手边；先出完者为头游，其后依次二游、三游、末游。",
-			"快速一局只打一副牌立即结算；完整对局从打 2 开始升级，一路打到过 A 分胜负。"]],
-		["牌型", ["单张 / 对子 / 三张 / 三带二（三带二要整手出）。",
-			"顺子：5 张连续，A 可作最大，也可作最小（如 A 2 3 4 5）。",
-			"连对：3 对连续；钢板：2 组连续三张。",
-			"普通牌型只能管同类型、同张数的牌，比大小看主牌点数；炸弹可以管一切普通牌型。"]],
-		["大小顺序", ["单张大小：大王 > 小王 > 级牌 > A > K > Q > J > 10 > … > 3 > 2（级牌除外时）。",
-			"炸弹大小：4 张炸弹 < 5 张 < 同花顺 < 6 张 < 7 张 < 8 张 < 天王炸（4 张王）。",
-			"同张数炸弹之间比点数；同花顺按主牌点数比大小。"]],
-		["逢人配", ["红桃级牌是「逢人配」，是百搭牌，可以代替除大小王外的任意一张牌，凑对子、顺子、炸弹都可以。",
-			"逢人配单独打出时按级牌本身计算。"]],
-		["进贡与抗贡", ["新一局开始前，上一局末游要向头游进贡自己最大的牌（逢人配除外），头游还一张不大于 10 的牌；进贡者先出。",
-			"双扣（同一队包揽头游、二游）时，三游、末游分别向头游、二游进贡，大牌给头游，由进大牌的人先出。",
-			"进贡方手里有两张大王可抗贡，不用进贡，由头游先出。"]],
-		["升级与打 A", ["头游队伍升级：队友二游升 3 级、三游升 2 级、末游升 1 级。",
-			"打到 A 后，队友不是末游即可赢下整场；队友末游则停在 A 继续打。"]],
-		["接风", ["头游出完后，若轮到头游队友先出、且无人能管头游的最后一手牌，由队友接风先出新一轮。"]],
-		["操作小贴士", ["滑动手牌可连续选牌，点按切换，点空白处取消选择。",
-			"按住牌桌空白处不放，手牌变半透明、倒计时和操作按钮隐藏，方便看牌桌，松开恢复。",
-			"花色按钮一键选取该花色的同花顺；「理牌」按牌型分组显示。",
-			"出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 15 秒，超时自动处理。",
-			"托管后由 AI 代打，点中央「取消托管」大字或右下「托管中」按钮随时接管。"]],
-	]
+	var sections := _rules_sections()
 	var y := panel.position.y + 62 - rules_scroll
 	for sec in sections:
 		if y > panel.position.y + 50 and y < panel.position.y + ph - 70:
@@ -3444,10 +4344,10 @@ func _draw_rules() -> void:
 				Color(GOLD.r, GOLD.g, GOLD.b, 0.16))
 			cv.draw_arc(P(panel.position.x + 22 + 15, y), 15 * s, 0, TAU, 36,
 				Color(GOLD.r, GOLD.g, GOLD.b, 0.5), 1.0 * s, true)
-			_text(panel.position.x + 22 + 15, y, "◆", 11, GOLD_LIGHT)
+			_icon(sec[1], Vector2(panel.position.x + 22 + 15, y), 15, GOLD_LIGHT)
 			_text_left(panel.position.x + 22 + 30 + 9, y, sec[0], 18, GOLD_LIGHT)
 		y += 26
-		for line in sec[1]:
+		for line in sec[2]:
 			var lines := _wrap(line, 15, pw - 44 - 17)
 			for ln in lines:
 				if y > panel.position.y + 50 and y < panel.position.y + ph - 70:
@@ -3468,7 +4368,7 @@ func _draw_rules() -> void:
 func _draw_changelog() -> void:
 	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.62))
 	var pw := minf(680.0, wp - 56)
-	var ph := hp - 32
+	var ph := minf(248.0, hp - 32)
 	var panel := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
 	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 26)
 	_rrect(panel, Color(0, 0, 0, 0), GOLD, 2.4, 26)
@@ -3492,11 +4392,11 @@ func _draw_changelog() -> void:
 	# V1.0 条目（Hayden 定稿，一句）：金胶囊版本标题 + 条目，
 	# 排版照 iOS 日志页 versionSection/itemRow
 	var sec_y := hy + 52
-	var cap_w := _text_w("v1.0", 14) + 24
+	var cap_w := _text_w("V1.0", 14) + 24
 	var cap := Rect2(panel.position.x + 30, sec_y - 11, cap_w, 22)
 	_grad_rect(cap, GOLD_LIGHT, GOLD, 11)
 	_rrect(cap, Color(0, 0, 0, 0), GOLD_LIGHT, 1, 11)
-	_text(cap.get_center().x, cap.get_center().y, "v1.0", 14,
+	_text(cap.get_center().x, cap.get_center().y, "V1.0", 14,
 		Color(0.35, 0.20, 0.0))
 	var cur_x := cap.position.x + cap_w + 8
 	_text_left(cur_x, sec_y, "当前版本", 12, GOLD_LIGHT)
@@ -3529,9 +4429,9 @@ func _draw_lan() -> void:
 	_rrect(panel, Color(0, 0, 0, 0), GOLD, 1.8, 22)
 	_panel_header(panel, "局域网联机")
 	_text(panel.get_center().x, panel.position.y + 110,
-		"同 WiFi · AI 补位", 17, GOLD_LIGHT)
+		"局域网联机即将推出", 17, GOLD_LIGHT)
 	_text(panel.get_center().x, panel.position.y + 142,
-		"下一阶段接入：同 WiFi 建房、AI 补位，与现版互通", 13.5,
+		"同 WiFi 建房 · AI 补位 · 与好友同桌对局", 13.5,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
 	var btn_w := 58 * 2 + _text_w("关闭", 18)
 	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 18 - 46, btn_w, 46)
