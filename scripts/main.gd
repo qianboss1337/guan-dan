@@ -6,17 +6,17 @@ const APP_VERSION := "V1.1.3"
 ## Swift 的 w/h 是安全区尺寸（838×419），这里 wp/hp 为全屏 pt，
 ## 公式用 safe_m（左右岛边距）/safe_b（底部 Home 条边距）换算到安全区。规则/AI 在 engine.gd，
 ## 声音/424 条语音在 sound.gd。液态玻璃只能毛玻璃仿、字体为思源黑体。
-# 更新检测数据源（依次尝试，任一成功即判定）：
-# 1) GitHub Pages 的 version.json（github.io 国内相对好连；
-#    需 Pages 部署时把仓库根 version.json 一并发布）
-# 2) GitHub API 最新 Release（最权威，但 api.github.com 国内常连不上）
-# 3) jsDelivr CDN 镜像仓库 version.json（国内好连，分支缓存可能滞后，
-#    只在前两个都失败时兜底；发新版后可 purge 刷新）
-# 4) raw.githubusercontent 仓库 version.json（最后兜底）
+# 更新检测数据源（依次尝试，任一成功即判定），全部查仓库根
+# version.json、不限流。不要用 api.github.com：未认证请求按出口 IP
+# 限流，共享出口 IP 会直接 rate limit exceeded（Hayden 实测没弹窗）。
+# 1) GitHub Pages 的 version.json（主数据源，github.io 国内相对好连；
+#    需 Pages 部署时把仓库根 version.json 一并发布到站点根目录）
+# 2) jsDelivr CDN 镜像仓库 version.json（国内好连；分支缓存可能滞后，
+#    发新版后可 purge 刷新）
+# 3) raw.githubusercontent 仓库 version.json（最后兜底）
 # 每发新版必须同步更新仓库根 version.json 的 version/notes/url。
 const UPDATE_SOURCES := [
 	"https://qianboss1337.github.io/guan-dan/version.json",
-	"https://api.github.com/repos/qianboss1337/guan-dan/releases/latest",
 	"https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version.json",
 	"https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version.json",
 ]
@@ -5059,10 +5059,9 @@ func _update_try_source() -> void:
 	if update_source_idx >= UPDATE_SOURCES.size():
 		_update_round_failed()
 		return
-	var url: String = UPDATE_SOURCES[update_source_idx]
-	if not url.contains("api.github.com"):
-		# version.json 加时间戳防 CDN/中间缓存返回旧版本
-		url += "?t=" + str(int(Time.get_unix_time_from_system()))
+	# version.json 加时间戳防 CDN/中间缓存返回旧版本
+	var url: String = UPDATE_SOURCES[update_source_idx] \
+		+ "?t=" + str(int(Time.get_unix_time_from_system()))
 	var http := HTTPRequest.new()
 	http.timeout = UPDATE_TIMEOUT
 	add_child(http)

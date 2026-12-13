@@ -183,10 +183,10 @@ func run() -> void:
 		and not m._is_newer_version(m.APP_VERSION)
 		and not m._is_newer_version("V1.0"))
 	# 更新检测：多数据源 + 15 秒超时 + 失败重试 3 次间隔递增
-	check("更新检测多数据源", m.UPDATE_SOURCES.size() == 4
+	check("更新检测多数据源", m.UPDATE_SOURCES.size() == 3
 		and str(m.UPDATE_SOURCES[0]).contains("github.io")
-		and str(m.UPDATE_SOURCES[1]).contains("api.github.com")
-		and str(m.UPDATE_SOURCES[2]).contains("jsdelivr")
+		and str(m.UPDATE_SOURCES[1]).contains("jsdelivr")
+		and not str(m.UPDATE_SOURCES).contains("api.github.com")
 		and m.UPDATE_TIMEOUT == 15.0)
 	check("更新重试间隔递增", m.UPDATE_RETRY_DELAYS.size() == 3
 		and float(m.UPDATE_RETRY_DELAYS[0]) < float(m.UPDATE_RETRY_DELAYS[1])
