@@ -50,7 +50,7 @@ func run() -> void:
 	print("INFO 424 条解码后 MP3 总字节 %d（约 %.2f MB）" % [decoded_bytes, decoded_bytes / 1048576.0])
 
 	# ---- 分帧切块（sound.gd 的 Web 加载策略）----
-	var chunks := GuandanSound._split_voice_chunks(text)
+	var chunks: Array = GuandanSound._split_voice_chunks(text)
 	check("切成 16 个小块（4 组×4）", chunks.size() == 16)
 	var merged: Array = [{}, {}, {}, {}]
 	var worst_chunk_ms := 0.0
@@ -105,7 +105,7 @@ func run() -> void:
 	var gen_worst_name := ""
 	for name in expected:
 		var gt := Time.get_ticks_usec()
-		var stream := sound._stream_for(name)
+		var stream: AudioStreamWAV = sound._stream_for(String(name))
 		var gms := float(Time.get_ticks_usec() - gt) / 1000.0
 		gen_total_ms += gms
 		if gms > gen_worst_ms:
