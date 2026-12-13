@@ -83,6 +83,9 @@ var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
 var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
 var intro_done := false
 var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
+var orient_released := false # 左横屏锁定是否已放开自由翻转
+var orient_home_stable := 0.0 # 进首页后稳定计时，够久才放开
+var orient_lock_poll := 0.0 # 锁定期间周期重申间隔计时
 var W := 1912.0 # 物理像素
 var H := 880.0
 var s := 2.0 # px per pt
@@ -298,17 +301,37 @@ func _open_url(url: String) -> void:
 
 
 func _force_left_landscape() -> void:
-	# 启动强制左横屏（手机顶部向左倒、灵动岛在左 = LandscapeRight）。
-	# Godot iPhone 映射反直觉：SCREEN_REVERSE_LANDSCAPE -> MaskLandscapeRight，
-	# SCREEN_LANDSCAPE -> MaskLandscapeLeft（往右翻）。工程方向设 sensor，
-	# 运行时 screen_set_orientation 才生效（sensor_landscape 时被忽略，
-	# iOS 从竖屏启动在双向掩码里自行选边，实测总往右翻）。
-	# 原生 Orientation 插件再用 UIWindowScene 几何更新兜底请求。
+	# 启动锁定左横屏（手机顶部向左倒、灵动岛在左 = LandscapeRight）。
+	# Godot iPhone 映射反直觉：SCREEN_REVERSE_LANDSCAPE -> MaskLandscapeRight
+	# （单向锁定），SCREEN_LANDSCAPE -> MaskLandscapeLeft（往右翻），
+	# SCREEN_SENSOR_LANDSCAPE -> MaskLandscape（双向，系统按传感器选边）。
+	# 工程方向设 sensor，运行时 screen_set_orientation 才生效。
+	# Hayden 实测「先左转、再右转、又左转」：插件请求生效转左，但启动
+	# 动画播完立刻切 sensor，手机姿态未稳定时系统按传感器切往右。
+	# 修法：启动动画+进首页稳定前保持锁定（插件周期请求+本函数周期重申，
+	# 不切 sensor），稳定后 _release_orientation 一次性放开自由翻转。
 	if OS.has_feature("web"):
 		return
 	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_REVERSE_LANDSCAPE)
 	if Engine.has_singleton("Orientation"):
-		Engine.get_singleton("Orientation").force_landscape_right()
+		var o: Object = Engine.get_singleton("Orientation")
+		if o.has_method("lock_landscape_right"):
+			o.lock_landscape_right()
+		else:
+			o.force_landscape_right()
+
+
+func _release_orientation() -> void:
+	# 进首页稳定后放开左右自由翻转（只放开一次）
+	if orient_released or OS.has_feature("web"):
+		orient_released = true
+		return
+	orient_released = true
+	if Engine.has_singleton("Orientation"):
+		var o: Object = Engine.get_singleton("Orientation")
+		if o.has_method("unlock_orientation"):
+			o.unlock_orientation()
+	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
 
 
 func _init() -> void:
@@ -2779,9 +2802,10 @@ func _overlay_panel_rect() -> Rect2:
 
 
 func _on_launch_done() -> void:
-	# 兼容旧调用：全程左右横屏自由翻转
-	if not OS.has_feature("web"):
-		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
+	# 兼容旧调用：启动期保持左横屏锁定，放开由进首页稳定后统一处理，
+	# 这里绝不切 sensor（那正是来回翻的根因）
+	if not orient_released:
+		_force_left_landscape()
 
 
 func _press(pos: Vector2) -> void:
@@ -3279,14 +3303,38 @@ func _process(delta: float) -> void:
 
 	if not intro_done:
 		intro_t += delta
+		# 启动动画期间锁定左横屏：周期重申，不切 sensor，
+		# 避免传感器在动画中途把界面切往右来回翻
+		if not orient_released and shot_mode == "":
+			orient_lock_poll -= delta
+			if orient_lock_poll <= 0.0:
+				orient_lock_poll = 0.25
+				_force_left_landscape()
 		if intro_t >= 2.3:
 			intro_done = true
 			home_enter_t = 0.0
-			# 启动动画播完放开左右自由翻转（启动时已强制左横屏）
-			if not OS.has_feature("web"):
-				DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
+			orient_home_stable = 0.0
+			# 不立即放开：等进首页稳定后再放（见下），防传感器切边
 	elif home_enter_t < 1.0:
 		home_enter_t = minf(1.0, home_enter_t + delta / 0.45)
+	# 进首页稳定后放开自由翻转：首页入场完成且横屏稳定满 1.2 秒，
+	# 且重力显示手机已在横屏姿态（|gravity.x| 明显，左右任一）才放；
+	# 手机仍竖屏时绝不放开（无时间兜底），否则 sensor 按竖屏姿态
+	# 选边会把界面切往右，正是「左→右→左」来回翻的根因。
+	# 锁定期间继续周期重申左横屏，被切走立即拉回。
+	if intro_done and not orient_released and shot_mode == "" \
+			and not OS.has_feature("web"):
+		orient_lock_poll -= delta
+		if orient_lock_poll <= 0.0:
+			orient_lock_poll = 0.25
+			_force_left_landscape()
+		if state == "home" and wp > hp and home_enter_t >= 1.0:
+			orient_home_stable += delta
+			var g := Input.get_gravity()
+			# 无传感器（桌面调试）视为可放；真机须已横屏姿态才放
+			var landscape_posture := g.length() < 1.0 or absf(g.x) > 5.0
+			if orient_home_stable >= 1.2 and landscape_posture:
+				_release_orientation()
 	# 首页元素顺滑入场：静态层淡入上浮（入场动画淡出时同步显现）
 	if bg_rect:
 		var he := 1.0 - pow(1.0 - home_enter_t, 3.0)
@@ -3485,10 +3533,11 @@ func _gyro_drift() -> Vector2:
 		gyro_calibrated = true
 		return Vector2.ZERO
 	var d := g - gyro_base
-	# 横屏映射：倾斜量转屏幕漂移力，幅度适中并封顶
-	var f := Vector2(d.y, d.x) * 14.0
-	if f.length() > 90.0:
-		f = f.normalized() * 90.0
+	# 横屏映射：倾斜量转屏幕漂移力。Hayden 要求速度加快、响应更快：
+	# 增益 14->42（3 倍）、封顶 90->260，轻倾就有明显漂移
+	var f := Vector2(d.y, d.x) * 42.0
+	if f.length() > 260.0:
+		f = f.normalized() * 260.0
 	return f
 
 
@@ -3530,7 +3579,10 @@ func _step_float_cards(delta: float) -> void:
 			c["target"] = rng.randf_range(30, 52)
 		var speed := vel.length()
 		if speed > 0.01:
-			var ns := speed + (float(c["target"]) - speed) * minf(1.0, delta * 0.8)
+			# 陀螺仪倾斜时目标速度同步抬高，不然速度归一化会把漂移压回去，
+			# 倾斜越明显牌飘得越快（最高约 +140），松平后回落常规速度
+			var eff_target := float(c["target"]) + drift.length() * 0.55
+			var ns := speed + (eff_target - speed) * minf(1.0, delta * 2.2)
 			vel = vel / speed * ns
 		var desired := cw * 2.0
 		for j in float_cards.size():

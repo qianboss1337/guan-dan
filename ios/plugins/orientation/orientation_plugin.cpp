@@ -6,6 +6,8 @@ OrientationPlugin *OrientationPlugin::instance = nullptr;
 
 void OrientationPlugin::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("force_landscape_right"), &OrientationPlugin::force_landscape_right);
+	ClassDB::bind_method(D_METHOD("lock_landscape_right"), &OrientationPlugin::lock_landscape_right);
+	ClassDB::bind_method(D_METHOD("unlock_orientation"), &OrientationPlugin::unlock_orientation);
 }
 
 OrientationPlugin *OrientationPlugin::get_singleton() {
@@ -14,6 +16,14 @@ OrientationPlugin *OrientationPlugin::get_singleton() {
 
 void OrientationPlugin::force_landscape_right() {
 	orientation_force_landscape_right();
+}
+
+void OrientationPlugin::lock_landscape_right() {
+	orientation_lock_landscape_right();
+}
+
+void OrientationPlugin::unlock_orientation() {
+	orientation_unlock();
 }
 
 OrientationPlugin::OrientationPlugin() {
@@ -31,8 +41,9 @@ static OrientationPlugin *orientation_singleton = nullptr;
 void init_orientation() {
 	orientation_singleton = memnew(OrientationPlugin);
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Orientation", OrientationPlugin::get_singleton()));
-	// 插件初始化即请求左横屏，不等 GDScript _ready
-	orientation_force_landscape_right();
+	// 插件初始化即锁定左横屏（周期请求），不等 GDScript _ready；
+	// GDScript 进首页稳定后调 unlock_orientation 放开自由翻转
+	orientation_lock_landscape_right();
 }
 
 void deinit_orientation() {
