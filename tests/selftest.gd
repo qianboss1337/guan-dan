@@ -33,6 +33,16 @@ func run() -> void:
 	check("首页9张漂浮牌", m.float_cards.size() == 9)
 	check("漂浮牌首张大王spec避开人物脸", m.float_cards[0]["rank"] == "大王"
 		and m.float_cards[0]["rel"] == Vector2(0.38, 0.16))
+	var float_right := 0
+	var float_min_x := 1.0
+	var float_max_x := 0.0
+	for fc in m.float_cards:
+		if (fc["rel"] as Vector2).x > 0.5:
+			float_right += 1
+		float_min_x = minf(float_min_x, (fc["rel"] as Vector2).x)
+		float_max_x = maxf(float_max_x, (fc["rel"] as Vector2).x)
+	check("漂浮牌初始全屏分散左右都有", float_right >= 4
+		and float_min_x < 0.1 and float_max_x > 0.9)
 	check("首页背景三套已加载", m.tex_home_bgs.size() == 3
 		and m.tex_home_bgs[0] != null and m.tex_home_bgs[1] != null
 		and m.tex_home_bgs[2] != null)

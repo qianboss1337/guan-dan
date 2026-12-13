@@ -493,6 +493,9 @@ void fragment() {
 		elif shot_mode in ["homebg1", "homebg2", "homebg4"]:
 			# 首页背景三套截图：1赌场牌桌/2国风庭院/4海边落日
 			home_bg_idx = {"homebg1": 0, "homebg2": 1, "homebg4": 2}[shot_mode]
+		elif shot_mode == "homefloat":
+			# 漂浮牌初始分布截图：0.4 秒即截，看初始位置不看飘后
+			home_bg_idx = 1
 		elif shot_mode in ["homebtnA", "homebtnB", "homewebA", "homewebB"]:
 			# 首页按钮风格截图：A国风金玉 / B现代电竞（web 版含下载横幅）
 			set_btn_style = "esport" if shot_mode.ends_with("B") else "guofeng"
@@ -637,19 +640,33 @@ func _init_hand() -> void:
 	counts = [27, 27, 27, 27]
 
 
+func _random_wander() -> Vector2:
+	# 漂浮牌漫游目标：全屏随机，但不落在人物脸和右半屏按钮区，
+	# 保证长期飘动覆盖左右全屏、不聚在一边
+	for i in 24:
+		var p := Vector2(rng.randf_range(0.05, 0.97),
+			rng.randf_range(0.10, 0.90))
+		if p.x > 0.10 and p.x < 0.32 and p.y < 0.48:
+			continue # 人物脸
+		if p.x > 0.54 and p.x < 0.93 and p.y > 0.24 and p.y < 0.93:
+			continue # 标题/模式卡/联机/规则设置按钮区
+		return p
+	return Vector2(0.47, 0.55)
+
+
 func _init_float_cards() -> void:
-	# 漂浮牌初始位置避开左半屏人物脸（左上）与右半屏标题按钮区，
-	# 分布在顶部/底部/中缝边缘，之后自由飘动（物理里有脸部排斥区）
+	# 漂浮牌初始全屏分散：左 5 右 4，避开人物脸（左上）与按钮文字区；
+	# 之后按各自漫游目标全屏飘，不聚左
 	var specs := [
 		["大王", "", 0.38, 0.16, -14.0],
-		["A", "♠", 0.28, 0.84, 10.0],
-		["K", "♥", 0.46, 0.30, 13.0],
-		["小王", "", 0.48, 0.78, -10.0],
-		["Q", "♦", 0.36, 0.62, 8.0],
-		["J", "♣", 0.50, 0.48, -7.0],
-		["10", "♥", 0.52, 0.10, -6.0],
-		["9", "♠", 0.44, 0.90, 7.0],
-		["8", "♦", 0.30, 0.55, 5.0],
+		["A", "♠", 0.07, 0.72, 10.0],
+		["K", "♥", 0.56, 0.12, 13.0],
+		["小王", "", 0.95, 0.88, -10.0],
+		["Q", "♦", 0.47, 0.55, 8.0],
+		["J", "♣", 0.96, 0.42, -7.0],
+		["10", "♥", 0.54, 0.92, -6.0],
+		["9", "♠", 0.24, 0.90, 7.0],
+		["8", "♦", 0.07, 0.42, 5.0],
 	]
 	float_cards.clear()
 	for sp in specs:
@@ -663,6 +680,8 @@ func _init_float_cards() -> void:
 			"rot": deg_to_rad(float(sp[4])),
 			"vr": deg_to_rad(rng.randf_range(-9.0, 9.0)),
 			"placed": false,
+			"wander": _random_wander(),
+			"wander_t": rng.randf_range(6.0, 12.0),
 		})
 
 
@@ -3495,6 +3514,17 @@ func _step_float_cards(delta: float) -> void:
 		var pos: Vector2 = c["pos"]
 		var vel: Vector2 = c["vel"]
 		vel += drift * delta
+		# 漫游目标弱转向：每张牌朝全屏随机目标飘，到达/超时换目标，
+		# 避免随机游走长期聚在一边；拖动松手后继续按目标飘
+		c["wander_t"] = float(c.get("wander_t", 0.0)) - delta
+		var wt: Vector2 = c.get("wander", Vector2(0.47, 0.55))
+		var wpos := Vector2(safe_m + wt.x * _safe_w(), wt.y * _safe_h())
+		var wdist := pos.distance_to(wpos)
+		if wdist < 70.0 or float(c["wander_t"]) <= 0.0:
+			c["wander"] = _random_wander()
+			c["wander_t"] = rng.randf_range(6.0, 12.0)
+		elif wdist > 1.0:
+			vel += (wpos - pos) / wdist * 26.0 * delta
 		vel = vel.rotated(rng.randf_range(-1, 1) * 1.9 * delta)
 		if rng.randf() < delta * 0.22:
 			c["target"] = rng.randf_range(30, 52)
