@@ -83,13 +83,7 @@ var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
 var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
 var intro_done := false
 var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
-# 方向状态机：locked=锁左横屏（启动默认，用户不主动翻右永不解锁）；
-# unlocked=已解锁永久 sensor 自由翻转，绝不重锁（重锁会导致每转一次翻两次，
-# 诊断录屏实锤：左姿态 g.y≈+9.3、右姿态 g.y≈-8.8，判定符号正确）。
-var orient_state := "locked"
-var orient_intent_t := 0.0 # 主动翻右意图持续计时（防误判）
-var orient_lock_poll := 0.0 # 锁定期间周期重申间隔计时
-var orient_unlock_quiet_t := 0.0 # 解锁后静默期：0.6s 内不再任何方向调用，防旧请求竞态双翻
+# 方向：工程设置 reverse_landscape 固定左横屏，无二次处理（状态机/插件请求已删，防双翻）。
 var W := 1912.0 # 物理像素
 var H := 880.0
 var s := 2.0 # px per pt
@@ -301,86 +295,9 @@ func _open_url(url: String) -> void:
 		OS.shell_open(url)
 
 
-func _force_left_landscape() -> void:
-	# 锁定左横屏（手机顶部向左倒、灵动岛在左 = LandscapeRight）。
-	# Godot iPhone 映射反直觉：SCREEN_REVERSE_LANDSCAPE -> MaskLandscapeRight
-	# （单向锁定），SCREEN_LANDSCAPE -> MaskLandscapeLeft（往右翻），
-	# SCREEN_SENSOR_LANDSCAPE -> MaskLandscape（双向，系统按传感器选边）。
-	# 工程方向设 sensor，运行时 screen_set_orientation 才生效。
-	# 锁定一直保持，用户不主动翻右永不解锁（见 _orient_tick）。
-	if OS.has_feature("web") or orient_unlock_quiet_t > 0.0:
-		return
-	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_REVERSE_LANDSCAPE)
-	if Engine.has_singleton("Orientation"):
-		var o: Object = Engine.get_singleton("Orientation")
-		if o.has_method("lock_landscape_right"):
-			o.lock_landscape_right()
-		else:
-			o.force_landscape_right()
-
-
-func _release_orientation() -> void:
-	# 用户持续右横屏姿态（主动翻右意图）确认后才切 sensor 放开
-	if OS.has_feature("web"):
-		return
-	if Engine.has_singleton("Orientation"):
-		var o: Object = Engine.get_singleton("Orientation")
-		if o.has_method("unlock_orientation"):
-			o.unlock_orientation()
-	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
-	orient_unlock_quiet_t = 0.6 # 解锁后 0.6s 静默，不再任何方向调用
-
-
-static func _orient_posture(g: Vector3, interface_right: bool) -> String:
-	# Godot iOS 重力是「按界面方向调整」过的（godot_view.mm handleMotion）：
-	# 界面 LandscapeRight（岛在左）时 g=(raw.y,-raw.x)；LandscapeLeft 时
-	# g=(-raw.y,raw.x)。raw 为设备坐标重力（竖屏 raw=(0,-9.8)，
-	# 顶部向左 raw=(-9.8,0)，顶部向右 raw=(9.8,0)）。代入得：
-	# 界面岛左：左姿态 g.y≈+9.8 / 右姿态 g.y≈-9.8 / 竖屏 g.x≈-9.8
-	# 界面岛右：右姿态 g.y≈+9.8 / 左姿态 g.y≈-9.8 / 竖屏 g.x≈+9.8
-	# 旧代码用 |g.x|>5 判「已横屏」实为竖屏误判，正是左→右→左根因。
-	if g.length() < 1.0:
-		return "unknown" # 无传感器（桌面/网页）
-	if g.y > 6.0:
-		return "left" if interface_right else "right"
-	if g.y < -6.0:
-		return "right" if interface_right else "left"
-	if interface_right and g.x < -6.0:
-		return "portrait"
-	if not interface_right and g.x > 6.0:
-		return "portrait"
-	return "transition"
-
-
-func _orient_tick(delta: float, g: Vector3) -> void:
-	# locked：周期重申锁左；仅持续右姿态 0.35s（主动翻右）才解锁一次。
-	# unlocked：永久 sensor 自由翻转，不做任何事、绝不重锁。
-	if orient_unlock_quiet_t > 0.0:
-		orient_unlock_quiet_t = maxf(0.0, orient_unlock_quiet_t - delta)
-	if orient_state != "locked":
-		return
-	orient_lock_poll -= delta
-	if orient_lock_poll <= 0.0:
-		orient_lock_poll = 0.25
-		_force_left_landscape()
-	if _orient_posture(g, true) == "right":
-		orient_intent_t += delta
-		if orient_intent_t >= 0.35:
-			orient_intent_t = 0.0
-			orient_state = "unlocked"
-			gyro_calibrated = false # 界面翻转后重力符号变，陀螺仪重校准
-			_release_orientation()
-	else:
-		orient_intent_t = 0.0
-
-func _init() -> void:
-	_force_left_landscape()
-
-
 func _ready() -> void:
 	Engine.max_fps = 120 # 120Hz：上限设 120 驱动 CADisplayLink preferredFrameRateRange，配合 plist CADisableMinimumFrameDurationOnPhone（0 时 iOS 只给 60）
 	rng.randomize()
-	_force_left_landscape()
 	_init_status()
 	_load_settings()
 	font = load("res://assets/font.ttf")
@@ -3335,22 +3252,11 @@ func _process(delta: float) -> void:
 
 	if not intro_done:
 		intro_t += delta
-		# 启动动画期间锁定左横屏：周期重申，不切 sensor，
-		# 避免传感器在动画中途把界面切往右来回翻
-		if orient_state == "locked" and shot_mode == "":
-			orient_lock_poll -= delta
-			if orient_lock_poll <= 0.0:
-				orient_lock_poll = 0.25
-				_force_left_landscape()
 		if intro_t >= 2.3:
 			intro_done = true
 			home_enter_t = 0.0
-			# 不放开：锁左一直保持，用户主动翻右才解锁（_orient_tick）
 	elif home_enter_t < 1.0:
 		home_enter_t = minf(1.0, home_enter_t + delta / 0.45)
-	# 方向状态机：锁左保持，用户持续右姿态才解锁，竖屏永不触发
-	if intro_done and shot_mode == "" and not OS.has_feature("web"):
-		_orient_tick(delta, Input.get_gravity())
 	# 首页元素顺滑入场：静态层淡入上浮（入场动画淡出时同步显现）
 	if bg_rect:
 		var he := 1.0 - pow(1.0 - home_enter_t, 3.0)
