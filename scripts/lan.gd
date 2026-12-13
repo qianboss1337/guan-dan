@@ -201,10 +201,6 @@ func is_host() -> bool:
 	return state == "hosting"
 
 
-func is_guest() -> bool:
-	return state == "guest" or state == "connecting"
-
-
 func _load_identity() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load("user://lan.cfg") == OK:

@@ -83,8 +83,12 @@ var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
 var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
 var intro_done := false
 var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
-var orient_released := false # 左横屏锁定是否已放开自由翻转
-var orient_home_stable := 0.0 # 进首页后稳定计时，够久才放开
+# 方向状态机：locked=锁左横屏（启动默认，用户不主动翻右永不解锁）
+# unlocking=已切 sensor 等界面翻到右横屏确认；unlocked=右横屏自由态，
+# 持续左姿态才重新锁左。竖屏/过渡姿态任何状态都不触发切换。
+var orient_state := "locked"
+var orient_intent_t := 0.0 # 主动翻转意图持续计时（防误判）
+var orient_unlock_t := 0.0 # 解锁后等界面翻转确认计时
 var orient_lock_poll := 0.0 # 锁定期间周期重申间隔计时
 var W := 1912.0 # 物理像素
 var H := 880.0
@@ -148,9 +152,7 @@ var selected: Array = []
 var phase := "dealing" # dealing / my / ai
 var deal_t := 0.0
 var countdown := 15.0
-var ai_queue: Array = []
 var ai_timer := 0.0
-var ai_round := 0
 var current_seat := 0
 var played: Dictionary = {}
 var pass_flag: Dictionary = {}
@@ -160,7 +162,6 @@ var names := ["你", "大壮", "阿哲", "小花"] # GameState 默认名
 var broadcast := ""
 var hint_step := 0
 var trustee := false
-var auto_timer := 0.0
 var grouped := false
 var first_mark_seat := 0
 var fx_t := -1.0 # 牌型特效计时
@@ -301,15 +302,12 @@ func _open_url(url: String) -> void:
 
 
 func _force_left_landscape() -> void:
-	# 启动锁定左横屏（手机顶部向左倒、灵动岛在左 = LandscapeRight）。
+	# 锁定左横屏（手机顶部向左倒、灵动岛在左 = LandscapeRight）。
 	# Godot iPhone 映射反直觉：SCREEN_REVERSE_LANDSCAPE -> MaskLandscapeRight
 	# （单向锁定），SCREEN_LANDSCAPE -> MaskLandscapeLeft（往右翻），
 	# SCREEN_SENSOR_LANDSCAPE -> MaskLandscape（双向，系统按传感器选边）。
 	# 工程方向设 sensor，运行时 screen_set_orientation 才生效。
-	# Hayden 实测「先左转、再右转、又左转」：插件请求生效转左，但启动
-	# 动画播完立刻切 sensor，手机姿态未稳定时系统按传感器切往右。
-	# 修法：启动动画+进首页稳定前保持锁定（插件周期请求+本函数周期重申，
-	# 不切 sensor），稳定后 _release_orientation 一次性放开自由翻转。
+	# 锁定一直保持，用户不主动翻右永不解锁（见 _orient_tick）。
 	if OS.has_feature("web"):
 		return
 	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_REVERSE_LANDSCAPE)
@@ -322,16 +320,76 @@ func _force_left_landscape() -> void:
 
 
 func _release_orientation() -> void:
-	# 进首页稳定后放开左右自由翻转（只放开一次）
-	if orient_released or OS.has_feature("web"):
-		orient_released = true
+	# 用户持续右横屏姿态（主动翻右意图）确认后才切 sensor 放开
+	if OS.has_feature("web"):
 		return
-	orient_released = true
 	if Engine.has_singleton("Orientation"):
 		var o: Object = Engine.get_singleton("Orientation")
 		if o.has_method("unlock_orientation"):
 			o.unlock_orientation()
 	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
+
+
+static func _orient_posture(g: Vector3, interface_right: bool) -> String:
+	# Godot iOS 重力是「按界面方向调整」过的（godot_view.mm handleMotion）：
+	# 界面 LandscapeRight（岛在左）时 g=(raw.y,-raw.x)；LandscapeLeft 时
+	# g=(-raw.y,raw.x)。raw 为设备坐标重力（竖屏 raw=(0,-9.8)，
+	# 顶部向左 raw=(-9.8,0)，顶部向右 raw=(9.8,0)）。代入得：
+	# 界面岛左：左姿态 g.y≈+9.8 / 右姿态 g.y≈-9.8 / 竖屏 g.x≈-9.8
+	# 界面岛右：右姿态 g.y≈+9.8 / 左姿态 g.y≈-9.8 / 竖屏 g.x≈+9.8
+	# 旧代码用 |g.x|>5 判「已横屏」实为竖屏误判，正是左→右→左根因。
+	if g.length() < 1.0:
+		return "unknown" # 无传感器（桌面/网页）
+	if g.y > 6.0:
+		return "left" if interface_right else "right"
+	if g.y < -6.0:
+		return "right" if interface_right else "left"
+	if interface_right and g.x < -6.0:
+		return "portrait"
+	if not interface_right and g.x > 6.0:
+		return "portrait"
+	return "transition"
+
+
+func _orient_tick(delta: float, g: Vector3) -> void:
+	# 方向状态机（启动动画播完后每帧调用，任意页面）：
+	# locked：周期重申锁左；仅持续右姿态 0.35s（主动翻右）才解锁。
+	# unlocking：等重力符号确认界面已翻到岛右（右姿态 g.y 转正），
+	#   1.2s 未确认也进 unlocked（sensor 已接管，不再拉回左）。
+	# unlocked：持续左姿态 0.35s 重新锁左；竖屏不触发任何切换，
+	#   sensor 只支持双横屏，竖屏保持当前横屏不误翻。
+	match orient_state:
+		"locked":
+			orient_lock_poll -= delta
+			if orient_lock_poll <= 0.0:
+				orient_lock_poll = 0.25
+				_force_left_landscape()
+			if _orient_posture(g, true) == "right":
+				orient_intent_t += delta
+				if orient_intent_t >= 0.35:
+					orient_intent_t = 0.0
+					orient_unlock_t = 0.0
+					orient_state = "unlocking"
+					gyro_calibrated = false # 界面翻转后重力符号变，陀螺仪重校准
+					_release_orientation()
+			else:
+				orient_intent_t = 0.0
+		"unlocking":
+			orient_unlock_t += delta
+			if _orient_posture(g, false) == "right" or orient_unlock_t >= 1.2:
+				orient_state = "unlocked"
+				orient_intent_t = 0.0
+		"unlocked":
+			if _orient_posture(g, false) == "left":
+				orient_intent_t += delta
+				if orient_intent_t >= 0.35:
+					orient_intent_t = 0.0
+					orient_lock_poll = 0.0
+					orient_state = "locked"
+					gyro_calibrated = false
+					_force_left_landscape()
+			else:
+				orient_intent_t = 0.0
 
 
 func _init() -> void:
@@ -2801,13 +2859,6 @@ func _overlay_panel_rect() -> Rect2:
 	return Rect2()
 
 
-func _on_launch_done() -> void:
-	# 兼容旧调用：启动期保持左横屏锁定，放开由进首页稳定后统一处理，
-	# 这里绝不切 sensor（那正是来回翻的根因）
-	if not orient_released:
-		_force_left_landscape()
-
-
 func _press(pos: Vector2) -> void:
 	_start_bgm() # 浏览器要求手势后出声
 	if not intro_done:
@@ -3305,7 +3356,7 @@ func _process(delta: float) -> void:
 		intro_t += delta
 		# 启动动画期间锁定左横屏：周期重申，不切 sensor，
 		# 避免传感器在动画中途把界面切往右来回翻
-		if not orient_released and shot_mode == "":
+		if orient_state == "locked" and shot_mode == "":
 			orient_lock_poll -= delta
 			if orient_lock_poll <= 0.0:
 				orient_lock_poll = 0.25
@@ -3313,28 +3364,12 @@ func _process(delta: float) -> void:
 		if intro_t >= 2.3:
 			intro_done = true
 			home_enter_t = 0.0
-			orient_home_stable = 0.0
-			# 不立即放开：等进首页稳定后再放（见下），防传感器切边
+			# 不放开：锁左一直保持，用户主动翻右才解锁（_orient_tick）
 	elif home_enter_t < 1.0:
 		home_enter_t = minf(1.0, home_enter_t + delta / 0.45)
-	# 进首页稳定后放开自由翻转：首页入场完成且横屏稳定满 1.2 秒，
-	# 且重力显示手机已在横屏姿态（|gravity.x| 明显，左右任一）才放；
-	# 手机仍竖屏时绝不放开（无时间兜底），否则 sensor 按竖屏姿态
-	# 选边会把界面切往右，正是「左→右→左」来回翻的根因。
-	# 锁定期间继续周期重申左横屏，被切走立即拉回。
-	if intro_done and not orient_released and shot_mode == "" \
-			and not OS.has_feature("web"):
-		orient_lock_poll -= delta
-		if orient_lock_poll <= 0.0:
-			orient_lock_poll = 0.25
-			_force_left_landscape()
-		if state == "home" and wp > hp and home_enter_t >= 1.0:
-			orient_home_stable += delta
-			var g := Input.get_gravity()
-			# 无传感器（桌面调试）视为可放；真机须已横屏姿态才放
-			var landscape_posture := g.length() < 1.0 or absf(g.x) > 5.0
-			if orient_home_stable >= 1.2 and landscape_posture:
-				_release_orientation()
+	# 方向状态机：锁左保持，用户持续右姿态才解锁，竖屏永不触发
+	if intro_done and shot_mode == "" and not OS.has_feature("web"):
+		_orient_tick(delta, Input.get_gravity())
 	# 首页元素顺滑入场：静态层淡入上浮（入场动画淡出时同步显现）
 	if bg_rect:
 		var he := 1.0 - pow(1.0 - home_enter_t, 3.0)
@@ -4018,55 +4053,6 @@ func _draw_status_bar() -> void:
 		var fr := Rect2(r.position.x + r.size.x + 8, 6, _text_w(ft, 12) + 16, 22)
 		_rrect(fr, Color(0, 0, 0, 0.45), Color(0, 0, 0, 0), 0, 11)
 		_text(fr.get_center().x, fr.get_center().y, ft, 12, GOLD_LIGHT)
-
-func _draw_intro() -> void:
-	# 横屏入场动画（约1.2s）：深蓝底 + 牌扇展开 + 标题金字浮现 + 金色粒子上浮，
-	# 最后0.25s整体淡出露出首页；不可跳过
-	var t := intro_t
-	var fade := 1.0 - clampf((t - 0.95) / 0.25, 0.0, 1.0)
-	_grad_rect(Rect2(0, 0, wp, hp), Color(NAVY_LIGHT.r, NAVY_LIGHT.g, NAVY_LIGHT.b, fade),
-		Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, fade), 0)
-	if glow_tex:
-		var rx := maxf(wp, hp) * 0.55
-		cv.draw_texture_rect(glow_tex, R(wp / 2 - rx, hp / 2 - rx * 0.62,
-			rx * 2, rx * 1.24), false, Color(1, 1, 1, fade))
-	# 金色粒子：确定性伪随机，缓缓上浮闪烁
-	for i in 70:
-		var seed := float(i * 37 % 101) / 101.0
-		var seed2 := float(i * 53 % 97) / 97.0
-		var px := wp * (0.06 + 0.88 * seed)
-		var py := hp * (1.05 - fmod(seed2 + t * (0.10 + seed * 0.08), 1.1))
-		var tw := 0.35 + 0.65 * absf(sin(t * 2.4 + seed * 20.0))
-		var pr := (1.2 + seed2 * 2.2) * s
-		cv.draw_circle(Vector2(px * s, py * s), pr,
-			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.55 * tw * fade))
-	# 牌扇展开：7张从中心叠放扇形展开上浮
-	var fan := [["小王", ""], ["A", "♠"], ["K", "♥"], ["Q", "♦"],
-		["J", "♣"], ["10", "♥"], ["大王", ""]]
-	var cw := minf(92.0, wp * 0.105)
-	var ch := cw * 1.42
-	var fan_y := hp * 0.40
-	for i in fan.size():
-		var spread := float(i - 3)
-		var pp := clampf((t - 0.05 - i * 0.045) / 0.55, 0.0, 1.0)
-		pp = 1.0 - pow(1.0 - pp, 3.0)
-		var center := Vector2(wp / 2 + spread * cw * 0.62 * pp,
-			fan_y + spread * spread * 3.4 + (1 - pp) * 70)
-		cv.draw_set_transform(center * s, deg_to_rad(spread * 13 * pp),
-			Vector2.ONE * (0.6 + 0.4 * pp))
-		_draw_card(Rect2(-cw / 2, -ch / 2, cw, ch), fan[i][0], fan[i][1],
-			clampf((t - 0.05 - i * 0.045) / 0.25, 0.0, 1.0) * fade, fan[i][1] == "",
-			false, false)
-		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	# 标题金字浮现：上浮 + 淡入 + 金色光晕
-	var ta := clampf((t - 0.45) / 0.4, 0.0, 1.0)
-	var rise := (1.0 - ta) * 18.0
-	_text_shadow(wp / 2, fan_y + ch * 0.5 + 56 - rise, "一起来掼蛋", 54,
-		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, ta * fade),
-		Color(GOLD.r, GOLD.g, GOLD.b, 0.45 * ta * fade), 6)
-	_text(wp / 2, fan_y + ch * 0.5 + 94 - rise, "◆ 两副牌 · 逢人配 · 升级打 A ◆", 14,
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.85 * clampf((t - 0.65) / 0.35, 0, 1) * fade))
-
 
 func _draw_launch() -> void:
 	# LaunchView 约2.3s：扇形牌 + 标题 + 副标题 + 版本（横屏布局）

@@ -3,7 +3,7 @@
 启动锁定左横屏（LandscapeRight，灵动岛在左）：UIWindowScene
 requestGeometryUpdateWithPreferences 显式请求。插件 init 时即锁定，
 锁定期间每 0.25 秒周期请求，被传感器/系统切走立即拉回；
-GDScript 进首页稳定后调 unlock_orientation() 放开，再切
+GDScript 用户持续右横屏姿态确认后调 unlock_orientation() 放开，再切
 SCREEN_SENSOR_LANDSCAPE 左右自由翻转。
 
 时序根因（Hayden 实测先左转、再右转、又左转）：插件请求生效转左，

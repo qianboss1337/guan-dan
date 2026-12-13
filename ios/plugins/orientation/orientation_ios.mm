@@ -10,7 +10,7 @@
 // 但启动动画播完 GDScript 立即切 sensor_landscape，此时手机姿态
 // 还没稳定在左横屏，系统按传感器切到 LandscapeLeft（往右），
 // 用户再把手机转左才回来。修法：启动动画+进首页稳定前保持锁定
-// （本插件周期请求 + GDScript 不切 sensor），稳定后再 unlock 放开。
+// （本插件周期请求 + GDScript 不切 sensor），用户持续右姿态才 unlock。
 static BOOL g_locked = NO;
 static BOOL g_lock_loop_running = NO;
 
@@ -61,6 +61,6 @@ void orientation_unlock(void) {
 }
 
 void orientation_force_landscape_right(void) {
-    // 兼容旧调用：等同锁定（启动期调用），放开由 GDScript 稳定后 unlock
+    // 兼容旧调用：等同锁定（启动期调用），放开由 GDScript 意图确认后 unlock
     orientation_lock_landscape_right();
 }

@@ -42,7 +42,7 @@ void init_orientation() {
 	orientation_singleton = memnew(OrientationPlugin);
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Orientation", OrientationPlugin::get_singleton()));
 	// 插件初始化即锁定左横屏（周期请求），不等 GDScript _ready；
-	// GDScript 进首页稳定后调 unlock_orientation 放开自由翻转
+	// GDScript 用户持续右姿态确认后调 unlock_orientation 放开
 	orientation_lock_landscape_right();
 }
 

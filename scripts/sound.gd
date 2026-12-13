@@ -197,12 +197,6 @@ func _maybe_start_bgm() -> void:
 		_bgm_player.play()
 
 
-func is_bgm_playing() -> bool:
-	return _bgm_player != null and _bgm_player.playing and not _bgm_player.stream_paused
-
-
-## 音效与人物语音总开关（同 iOS settings.sfx 一并管语音）。
-## 关时只清排队句，当前句播完为止（照 iOS）；新句不再入队。
 func set_sfx(on: bool) -> void:
 	sfx_on = on
 	if not on:
@@ -524,10 +518,6 @@ func speak(seat: int, key: String) -> void:
 	elif _voice_state == 2:
 		_pump_voice()
 	# 加载中：解析完成后 _voice_parse_step 会续播；失败则静默丢弃
-
-
-func clear_voice_queue() -> void:
-	_voice_queue.clear()
 
 
 func _pump_voice() -> void:
