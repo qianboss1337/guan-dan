@@ -2,20 +2,20 @@
 #include "core/object/class_db.h"
 #include "core/object/object.h"
 
-class Orientation : public Object {
-	GDCLASS(Orientation, Object);
+class OrientationPlugin : public Object {
+	GDCLASS(OrientationPlugin, Object);
 
-	static Orientation *instance;
+	static OrientationPlugin *instance;
 
 protected:
 	static void _bind_methods();
 
 public:
-	static Orientation *get_singleton();
+	static OrientationPlugin *get_singleton();
 	void force_landscape_right();
 
-	Orientation();
-	~Orientation();
+	OrientationPlugin();
+	~OrientationPlugin();
 };
 
 void init_orientation();
