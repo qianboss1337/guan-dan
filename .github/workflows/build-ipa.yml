@@ -1,0 +1,87 @@
+name: 打包一起来掼蛋 V1.0 iOS IPA
+
+# 手动触发打包未签名 IPA（侧载安装用）。
+# 不挂 push 触发，避免每次推送都打 IPA 浪费时间；需要时在 Actions 页手动运行。
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    # 与正式版一致用 macos-26；若该镜像不可用或 Xcode 版本有问题，
+    # 改成 macos-15 即可（Godot 4.4.1 导出工程兼容 Xcode 15/16）。
+    runs-on: macos-26
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 选择 Xcode
+        run: |
+          ls /Applications | grep Xcode
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: 还原二进制素材（.b64 -> 图片/音乐/字体/图标）
+        run: python3 decode_assets.py
+
+      - name: 下载 Godot 4.4.1 macOS 和 iOS 导出模板
+        run: |
+          set -e
+          GODOT_VERSION="4.4.1-stable"
+          curl -L -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          GODOT_BIN="Godot.app/Contents/MacOS/Godot"
+          chmod +x "$GODOT_BIN"
+          "$GODOT_BIN" --version
+          curl -L -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          TPL_DIR="$HOME/Library/Application Support/Godot/export_templates/4.4.1.stable"
+          mkdir -p "$TPL_DIR"
+          unzip -q -o templates.tpz 'templates/ios.zip' 'templates/version.txt' -d templates_extract
+          cp templates_extract/templates/* "$TPL_DIR/"
+          ls -lh "$TPL_DIR/"
+
+      - name: 导入资源并导出 iOS Xcode 工程
+        run: |
+          set -e
+          GODOT_BIN="Godot.app/Contents/MacOS/Godot"
+          "$GODOT_BIN" --headless --path . --import || true
+          mkdir -p build/ios
+          "$GODOT_BIN" --headless --path . --export-release "iOS" build/ios/yi-qi-lai-guan-dan
+          ls -R build/ios | head -50
+
+      - name: xcodebuild 未签名构建
+        run: |
+          set -e
+          PROJ=$(find build/ios -name "*.xcodeproj" -maxdepth 3 | head -1)
+          echo "Xcode 工程: $PROJ"
+          test -n "$PROJ"
+          SCHEME=$(basename "$PROJ" .xcodeproj)
+          echo "Scheme: $SCHEME"
+          xcodebuild \
+            -project "$PROJ" \
+            -scheme "$SCHEME" \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: 打包 Payload IPA
+        run: |
+          set -e
+          APP=$(find build/derived -name "*.app" -type d | head -1)
+          echo "App: $APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r YiQiLaiGuanDan-V1.0.ipa Payload
+          ls -lh YiQiLaiGuanDan-V1.0.ipa
+
+      - name: 上传 IPA 工件
+        uses: actions/upload-artifact@v4
+        with:
+          name: YiQiLaiGuanDan-V1.0-ipa
+          path: YiQiLaiGuanDan-V1.0.ipa
