@@ -2515,12 +2515,8 @@ func _activate(id: String) -> void:
 			update_seen_tag = update_tag
 			_save_settings()
 			update_show = false
-			if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
-				Engine.get_singleton("JavaScriptBridge").eval(
-					"window.location.reload();")
-			else:
-				_open_url(update_url if update_url != "" else
-					"https://github.com/qianboss1337/guan-dan/releases/latest")
+			_open_url(update_url if update_url != "" else
+				"https://github.com/qianboss1337/guan-dan/releases/latest")
 		"home":
 			if sound: sound.click()
 			_haptic()
@@ -3182,9 +3178,10 @@ func _process(delta: float) -> void:
 		_maybe_announce()
 	if quick_note != "" and time >= quick_note_until:
 		quick_note = ""
-	# 自动检测新版本：进首页后后台查一次，失败静默；有新版等公告/弹窗关闭再提示
-	if not update_checked and shot_mode == "" and launch_done \
-			and state == "home" and wp > hp:
+	# 自动检测新版本：只 App 版检测，网页版不检测不弹窗；
+	# 进首页后后台查一次，失败静默；有新版等公告/弹窗关闭再提示
+	if not _is_web() and not update_checked and shot_mode == "" \
+			and launch_done and state == "home" and wp > hp:
 		update_wait += delta
 		if update_wait >= 1.5:
 			update_checked = true
@@ -4941,6 +4938,9 @@ func _is_newer_version(tag: String) -> bool:
 
 
 func _check_update() -> void:
+	# 只 App 版检测新版本，网页版直接返回不发请求
+	if _is_web():
+		return
 	# 后台查 GitHub Releases 最新版；查不到/无网/限流一律静默不打扰
 	var http := HTTPRequest.new()
 	http.timeout = 8.0
@@ -5021,7 +5021,7 @@ func _draw_update_prompt() -> void:
 			_text_left(panel.position.x + 78, ny, ln, 15.5, body_c)
 			ny += 27
 			shown += 1
-	var go_text := "刷新页面" if OS.has_feature("web") else "去下载"
+	var go_text := "去下载"
 	var bw := 150.0
 	var bh := 46.0
 	var by := panel.position.y + ph - 24 - bh
