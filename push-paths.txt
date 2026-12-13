@@ -79,3 +79,15 @@ ios/plugins/battery/battery_plugin.h
 ios/plugins/battery/battery_plugin.cpp
 ios/plugins/battery/README.md
 LICENSE
+assets/HomeBg1.jpg.b64
+assets/HomeBg1.jpg.import
+assets/HomeBg2.jpg.b64
+assets/HomeBg2.jpg.import
+assets/HomeBg4.jpg.b64
+assets/HomeBg4.jpg.import
+ios/plugins/orientation/orientation.gdip
+ios/plugins/orientation/orientation_ios.h
+ios/plugins/orientation/orientation_ios.mm
+ios/plugins/orientation/orientation_plugin.h
+ios/plugins/orientation/orientation_plugin.cpp
+ios/plugins/orientation/README.md

@@ -1,0 +1,14 @@
+[config]
+
+name="Orientation"
+binary="liborientation.a"
+initialization="init_orientation"
+deinitialization="deinit_orientation"
+
+[dependencies]
+
+linked=[]
+embedded=[]
+system=["UIKit.framework", "Foundation.framework"]
+
+[plist]

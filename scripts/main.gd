@@ -1,6 +1,6 @@
 extends Control
-## 一起来掼蛋 V1.1.2（加入了3套首页主题）
-const APP_VERSION := "V1.1.2"
+## 一起来掼蛋 V1.1.3（修复APP启动方向、首页陀螺仪）
+const APP_VERSION := "V1.1.3"
 ## 以 iOS v2.1.8 源码为唯一参照：坐标系直接用 iOS pt（基准 956×440
 ## 横屏，iPhone 16 Pro Max 逻辑分辨率），源码常量原样搬入，绘制时乘缩放 s。
 ## Swift 的 w/h 是安全区尺寸（838×419），这里 wp/hp 为全屏 pt，
@@ -106,6 +106,9 @@ var sel_lift: Array = []
 
 # 首页漂浮牌
 var float_cards: Array = []
+var gyro_base := Vector3.ZERO # 陀螺仪相对校准零点（进首页时姿态）
+var gyro_calibrated := false
+var gyro_was_home := false
 var drag_card := -1
 var drag_offset := Vector2.ZERO
 var drag_vel := Vector2.ZERO
@@ -271,18 +274,28 @@ func _open_url(url: String) -> void:
 		OS.shell_open(url)
 
 
+func _force_left_landscape() -> void:
+	# 启动强制左横屏（手机顶部向左倒、灵动岛在左 = LandscapeRight）。
+	# Godot iPhone 映射反直觉：SCREEN_REVERSE_LANDSCAPE -> MaskLandscapeRight，
+	# SCREEN_LANDSCAPE -> MaskLandscapeLeft（往右翻）。工程方向设 sensor，
+	# 运行时 screen_set_orientation 才生效（sensor_landscape 时被忽略，
+	# iOS 从竖屏启动在双向掩码里自行选边，实测总往右翻）。
+	# 原生 Orientation 插件再用 UIWindowScene 几何更新兜底请求。
+	if OS.has_feature("web"):
+		return
+	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_REVERSE_LANDSCAPE)
+	if Engine.has_singleton("Orientation"):
+		Engine.get_singleton("Orientation").force_landscape_right()
+
+
 func _init() -> void:
-	# 全程横屏：左右横屏自由翻转，不要竖屏；plist 只留左右横屏方向，
-	# Godot 标志横屏播放后直接进横屏首页
-	if not OS.has_feature("web"):
-		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
+	_force_left_landscape()
 
 
 func _ready() -> void:
 	Engine.max_fps = 120 # 120Hz：上限设 120 驱动 CADisplayLink preferredFrameRateRange，配合 plist CADisableMinimumFrameDurationOnPhone（0 时 iOS 只给 60）
 	rng.randomize()
-	if not OS.has_feature("web"):
-		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
+	_force_left_landscape()
 	_init_status()
 	_load_settings()
 	font = load("res://assets/font.ttf")
@@ -396,6 +409,12 @@ void fragment() {
 			intro_t = 1.6 # 启动动画中段截图：牌扇已展开、标题显现
 		seen_version = APP_VERSION
 		rng.seed = 20261213
+		if shot_mode == "floatright":
+			# 漂浮牌拖到右半屏自查：多张牌放在右半屏任意位置
+			var spots := [Vector2(0.62, 0.22), Vector2(0.78, 0.45), Vector2(0.90, 0.25), Vector2(0.68, 0.78), Vector2(0.88, 0.82)]
+			for i in mini(spots.size(), float_cards.size()):
+				float_cards[i]["rel"] = spots[i]
+				float_cards[i]["placed"] = false
 		if shot_mode in ["tableui", "tablebtn", "tablebtnA", "tablebtnB"]:
 			set_btn_style = {"tablebtnA": "guofeng",
 				"tablebtnB": "esport"}.get(shot_mode, "guofeng")
@@ -569,7 +588,7 @@ void fragment() {
 		# 网页版主循环停止、画面冻在启动动画半空（V1.1 网页卡死根因）
 		shot_t = 3.4 if shot_mode in ["home", "homeweb", "homebtnA",
 			"homebtnB", "homewebA", "homewebB", "homebg1", "homebg2",
-			"homebg4"] else 0.4
+			"homebg4", "floatright"] else 0.4
 
 
 func _card(rank: String, suit: String) -> Dictionary:
@@ -3200,6 +3219,9 @@ func _process(delta: float) -> void:
 		if intro_t >= 2.3:
 			intro_done = true
 			home_enter_t = 0.0
+			# 启动动画播完放开左右自由翻转（启动时已强制左横屏）
+			if not OS.has_feature("web"):
+				DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR_LANDSCAPE)
 	elif home_enter_t < 1.0:
 		home_enter_t = minf(1.0, home_enter_t + delta / 0.45)
 	# 首页元素顺滑入场：静态层淡入上浮（入场动画淡出时同步显现）
@@ -3383,15 +3405,37 @@ func _dyn_active() -> bool:
 	return true # 牌桌：倒计时/首出脉冲/思考点/状态栏在动态层
 
 
+func _gyro_drift() -> Vector2:
+	# 倾斜手机漂浮牌跟着晃：相对校准（进首页姿态为零点），
+	# 避免绝对重力把牌压墙（安卓版踩过）。无传感器（网页/桌面）静默零漂移。
+	if OS.has_feature("web"):
+		return Vector2.ZERO
+	var g := Input.get_gravity()
+	if g.length() < 1.0:
+		return Vector2.ZERO
+	if not gyro_calibrated:
+		gyro_base = g
+		gyro_calibrated = true
+		return Vector2.ZERO
+	var d := g - gyro_base
+	# 横屏映射：倾斜量转屏幕漂移力，幅度适中并封顶
+	var f := Vector2(d.y, d.x) * 14.0
+	if f.length() > 90.0:
+		f = f.normalized() * 90.0
+	return f
+
+
 func _step_float_cards(delta: float) -> void:
+	# 进首页重新校准零点
+	var in_home := state == "home" and intro_done
+	if in_home and not gyro_was_home:
+		gyro_calibrated = false
+	gyro_was_home = in_home
+	var drift := _gyro_drift() if in_home else Vector2.ZERO
 	# HomeView.step 物理：随机转向、目标速度、中央排斥、牌间分离、边界柔和转向
 	var cw := _float_card_w()
 	var margin := cw * 0.72
-	# 标题按钮区在右半屏，漂浮牌避开；左上人物脸区同样排斥不挡脸
-	var zone := Rect2(wp * 0.52, _safe_h() * 0.16, wp * 0.42, _safe_h() * 0.70)
-	var zc := zone.get_center()
-	var face := Rect2(0, 0, wp * 0.26, _safe_h() * 0.52)
-	var fc := face.get_center()
+	# 漂浮牌全屏自由飘（初始避开人物脸即可），可拖到任意位置
 	for i in float_cards.size():
 		var c: Dictionary = float_cards[i]
 		if not c["placed"]:
@@ -3402,6 +3446,7 @@ func _step_float_cards(delta: float) -> void:
 			continue
 		var pos: Vector2 = c["pos"]
 		var vel: Vector2 = c["vel"]
+		vel += drift * delta
 		vel = vel.rotated(rng.randf_range(-1, 1) * 1.9 * delta)
 		if rng.randf() < delta * 0.22:
 			c["target"] = rng.randf_range(30, 52)
@@ -3409,14 +3454,6 @@ func _step_float_cards(delta: float) -> void:
 		if speed > 0.01:
 			var ns := speed + (float(c["target"]) - speed) * minf(1.0, delta * 0.8)
 			vel = vel / speed * ns
-		if zone.has_point(pos):
-			var away := (pos - zc).normalized()
-			vel += away * 260.0 * delta
-		if face.has_point(pos):
-			var faway := (pos - fc).normalized()
-			if faway == Vector2.ZERO:
-				faway = Vector2(1, 0.4).normalized()
-			vel += faway * 280.0 * delta
 		var desired := cw * 2.0
 		for j in float_cards.size():
 			if j == i:
@@ -3432,8 +3469,8 @@ func _step_float_cards(delta: float) -> void:
 		var soft := 56.0
 		if pos.x < safe_m + margin + soft:
 			vel.x += (safe_m + margin + soft - pos.x) * 2.6 * delta
-		if pos.x > wp * 0.52 - soft:
-			vel.x -= (pos.x - (wp * 0.52 - soft)) * 2.6 * delta
+		if pos.x > wp - safe_m - margin - soft:
+			vel.x -= (pos.x - (wp - safe_m - margin - soft)) * 2.6 * delta
 		if pos.y < margin + soft:
 			vel.y += (margin + soft - pos.y) * 2.6 * delta
 		if pos.y > _safe_h() - margin - soft:
@@ -3442,9 +3479,8 @@ func _step_float_cards(delta: float) -> void:
 		if pos.x < safe_m + margin:
 			pos.x = safe_m + margin
 			vel.x = absf(vel.x) * 0.85
-		if pos.x > wp * 0.52:
-			# 漂浮牌只在左半屏活动，不盖右半屏标题按钮
-			pos.x = wp * 0.52
+		if pos.x > wp - safe_m - margin:
+			pos.x = wp - safe_m - margin
 			vel.x = -absf(vel.x) * 0.85
 		if pos.y < margin:
 			pos.y = margin
@@ -5089,16 +5125,20 @@ func _draw_announce() -> void:
 	_text(cap.get_center().x, cap.get_center().y, APP_VERSION, 13,
 		Color(0.35, 0.20, 0.0))
 	_text_left(cap.position.x + cap_w + 8, hy + 25, "新版本来啦", 13.5, CREAM)
-	# 条目：日志那一句
-	var iy := panel.position.y + 150
-	cv.draw_circle(P(panel.position.x + 51, iy), 21 * s,
-		Color(GOLD.r, GOLD.g, GOLD.b, 0.20))
-	cv.draw_arc(P(panel.position.x + 51, iy), 21 * s, 0, TAU, 40,
-		Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
-	cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy + 8) * s),
-		"🖼️", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
-	_text_left(panel.position.x + 86, iy, "加入了3套首页主题", 16.5, CREAM)
-	_text(panel.position.x + pw - 40, iy, "◆", 8, GOLD)
+	# 条目：日志两句
+	var announce_items := [["🧭", "修复APP启动方向"],
+		["🌀", "首页添加陀螺仪，漂浮牌可根据手机倾斜移动（漂浮牌可按住拖动）"]]
+	for idx in announce_items.size():
+		var iy := panel.position.y + 140 + idx * 44
+		cv.draw_circle(P(panel.position.x + 51, iy), 21 * s,
+			Color(GOLD.r, GOLD.g, GOLD.b, 0.20))
+		cv.draw_arc(P(panel.position.x + 51, iy), 21 * s, 0, TAU, 40,
+			Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
+		cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy + 8) * s),
+			announce_items[idx][0], HORIZONTAL_ALIGNMENT_LEFT, -1,
+			int(round(21 * s)), Color.WHITE)
+		_text_left(panel.position.x + 86, iy, announce_items[idx][1], 15.5, CREAM)
+		_text(panel.position.x + pw - 40, iy, "◆", 8, GOLD)
 	_text(panel.get_center().x, panel.position.y + ph - 92,
 		"祝打牌愉快，头游常伴！", 15, GOLD_LIGHT)
 	_text(panel.get_center().x, panel.position.y + ph - 72,
@@ -5652,7 +5692,9 @@ func _draw_licenses() -> void:
 func _changelog_sections() -> Array:
 	# 版本条目（Hayden 定稿）：新版在上、旧版保留在下
 	return [
-		["V1.1.2", true, [["🖼️", "加入了3套首页主题"]]],
+		["V1.1.3", true, [["🧭", "修复APP启动方向"],
+			["🌀", "首页添加陀螺仪，漂浮牌可根据手机倾斜移动（漂浮牌可按住拖动）"]]],
+		["V1.1.2", false, [["🖼️", "加入了3套首页主题"]]],
 		["V1.1.1", false, [["🎨", "加入了2套局内按钮风格"], ["🛠️", "本次更新修复了一些已知bug"]]],
 		["V1.1", false, [["📶", "局域网联机上线，同 WiFi 建房与好友同桌"]]],
 		["V1.0", false, [["🎉", "一起来掼蛋 V1.0 首发"]]],
