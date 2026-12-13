@@ -47,6 +47,7 @@ jobs:
           $GODOT --headless --path . --import || true
           mkdir -p build
           $GODOT --headless --path . --export-release "Web" build/index.html
+          cp version.json build/version.json
           ls -lh build/
 
       - name: 配置 Pages
