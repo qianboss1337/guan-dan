@@ -32,6 +32,7 @@ const CARD_RED := Color(0.85, 0.10, 0.16)
 const CARD_BLACK := Color(0.08, 0.10, 0.16)
 
 var font: Font
+var emoji_font: Font
 var tex_joker_big: Texture2D
 var tex_joker_small: Texture2D
 var tex_avatars: Array = [] # 座位 0你 1左 2对 3右（iOS 座位序）
@@ -191,6 +192,11 @@ func _ready() -> void:
 	rng.randomize()
 	_load_settings()
 	font = load("res://assets/font.ttf")
+	# 思源黑体子集无表情字形，🎉 用 Noto Color Emoji 单字形子集做 fallback，
+	# 保证各平台更新日志里的表情都正常显示、不出豆腐块
+	emoji_font = load("res://assets/emoji.ttf")
+	if emoji_font:
+		font.fallbacks = [emoji_font]
 	tex_joker_big = load("res://assets/joker_big.png")
 	tex_joker_small = load("res://assets/joker_small.png")
 	tex_avatar_options = {
@@ -3483,9 +3489,29 @@ func _draw_changelog() -> void:
 	_text(panel.get_center().x, hy - 12, "更新日志", 26, GOLD_LIGHT)
 	_text(panel.get_center().x, hy + 14, "一起来掼蛋 · " + APP_VERSION, 13.5,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
-	# 更新日志已清空：V1.0 日志文案由 Hayden 决定，暂不自拟
-	_text(panel.get_center().x, panel.get_center().y + 18, "暂无更新日志", 17,
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.72))
+	# V1.0 条目（Hayden 定稿，一句）：金胶囊版本标题 + 条目，
+	# 排版照 iOS 日志页 versionSection/itemRow
+	var sec_y := hy + 52
+	var cap_w := _text_w("v1.0", 14) + 24
+	var cap := Rect2(panel.position.x + 30, sec_y - 11, cap_w, 22)
+	_grad_rect(cap, GOLD_LIGHT, GOLD, 11)
+	_rrect(cap, Color(0, 0, 0, 0), GOLD_LIGHT, 1, 11)
+	_text(cap.get_center().x, cap.get_center().y, "v1.0", 14,
+		Color(0.35, 0.20, 0.0))
+	var cur_x := cap.position.x + cap_w + 8
+	_text_left(cur_x, sec_y, "当前版本", 12, GOLD_LIGHT)
+	var line_x := cur_x + _text_w("当前版本", 12) + 8
+	cv.draw_line(Vector2(line_x * s, sec_y * s),
+		Vector2((panel.position.x + pw - 30) * s, sec_y * s),
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 1.2 * s, true)
+	# 表情单独放大绘制（彩色位图字形同字号偏小），文案一字不改
+	var item_y := sec_y + 38
+	cv.draw_string(emoji_font,
+		Vector2((panel.position.x + 30) * s, (item_y + 7) * s),
+		"🎉", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)),
+		Color.WHITE)
+	_text_left(panel.position.x + 30 + 27, item_y,
+		"一起来掼蛋 V1.0 首发", 16, CREAM)
 	var btn_w := 58 * 2 + _text_w("关闭", 18)
 	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 18 - 46, btn_w, 46)
 	_navy_gold_btn(br, true)
