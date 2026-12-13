@@ -1,11 +1,14 @@
 extends Control
-## 一起来掼蛋 V1.0（全量迁移第一阶段：单机完整可玩）
-const APP_VERSION := "V1.0"
-## 以 iOS v2.1.8 源码为唯一参照：坐标系直接用 iOS pt（基准 852×393
-## 横屏），源码常量原样搬入，绘制时乘缩放 s。规则/AI 在 engine.gd，
+## 一起来掼蛋 V1.1（局域网联机上线）
+const APP_VERSION := "V1.1"
+## 以 iOS v2.1.8 源码为唯一参照：坐标系直接用 iOS pt（基准 956×440
+## 横屏，iPhone 16 Pro Max 逻辑分辨率），源码常量原样搬入，绘制时乘缩放 s。
+## Swift 的 w/h 是安全区尺寸（838×419），这里 wp/hp 为全屏 pt，
+## 公式用 safe_m（左右岛边距）/safe_b（底部 Home 条边距）换算到安全区。规则/AI 在 engine.gd，
 ## 声音/424 条语音在 sound.gd。液态玻璃只能毛玻璃仿、字体为思源黑体。
 const Guandan := preload("res://scripts/engine.gd")
 const SoundScript := preload("res://scripts/sound.gd")
+const LanScript := preload("res://scripts/lan.gd")
 
 class LayerDraw:
 	extends Control
@@ -58,11 +61,11 @@ var state := "home" # home / table
 var overlay := "" # "" / settings / changelog / rules / lan
 var launch_t := 0.0 # 启动动画 2.3s，点按跳过；截图模式跳过
 var launch_done := false
-var W := 1704.0 # 物理像素
-var H := 786.0
+var W := 1912.0 # 物理像素
+var H := 880.0
 var s := 2.0 # px per pt
-var wp := 852.0 # pt 宽
-var hp := 393.0 # pt 高
+var wp := 956.0 # pt 宽（全屏）
+var hp := 440.0 # pt 高（全屏）
 var time := 0.0
 var buttons: Array = []
 var particles: Array = [] # 金色粒子（漂浮牌拖动/特效）
@@ -73,7 +76,8 @@ var batt_percent := -1 # -1 未知（只画电池外框，照 iOS 模拟器行�
 var batt_charging := false
 var net_online := true
 var status_poll_t := 0.0
-var safe_m := 0.0 # 安全区左右对称边距 pt
+var safe_m := 0.0 # 安全区左右对称边距 pt（灵动岛侧）
+var safe_b := 0.0 # 安全区底部边距 pt（Home 指示条）
 var seen_version := ""
 var announce_show := false
 var announce_t := 0.0
@@ -158,6 +162,28 @@ var sf_cycle_suit := ""
 var sf_cycle_idx := 0
 var sf_cycle_sig := ""
 var deal_prev_t := 0.0 # 发牌音效/计数调度：上一帧 deal_t，跨时刻触发
+# 局域网联机状态（主机坐标；客人侧 net_human_seats 为旋转后座位）
+var lan: Node = null
+var net_role := "none" # none / host / guest
+var net_human_seats: Array = []
+var net_trustee_seats: Array = []
+var net_my_seat := 0
+var avatar_keys := ["self", "male1", "male2", "female1"]
+var net_event_seq := 0
+var last_net_event: Dictionary = {}
+var net_voice_seq := 0
+var recent_net_voices: Array = []
+var settlement_info: Dictionary = {}
+var guest_last_event_seq := 0
+var guest_last_voice_seq := 0
+var guest_deal_seq := -1
+var deal_seq_counter := 0
+var pending_guest_snapshot: Dictionary = {}
+var guest_deal_started_msec := 0
+var guest_alarm_seats: Dictionary = {}
+var net_selftest_fast := false
+var lan_nick_input: LineEdit = null
+var lan_ip_input: LineEdit = null
 var press_group_col := -1
 var press_card_idx := -1
 var press_group_was_all := false
@@ -205,10 +231,18 @@ var shot_mode := ""
 var shot_path := ""
 var shot_t := -1.0
 var shot_freeze := false # 截图模式冻结发牌时钟，截中途时刻
+var shot_web := false # 截图模式模拟网页版（隐藏局域网联机入口/规则章）
+
+
+func _is_web() -> bool:
+	return OS.has_feature("web") or shot_web
 
 
 func _ready() -> void:
+	Engine.max_fps = 0 # 120Hz：不设帧率上限，配合 Info.plist CADisableMinimumFrameDurationOnPhone
 	rng.randomize()
+	if not OS.has_feature("web"):
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_PORTRAIT)
 	_init_status()
 	_load_settings()
 	font = load("res://assets/font.ttf")
@@ -240,6 +274,9 @@ func _ready() -> void:
 	sound.set_bgm(set_bgm)
 	sound.set_sfx(set_sfx)
 	sound.set_vib(set_vib)
+	lan = LanScript.new()
+	lan.setup(self, self)
+	_make_lan_inputs()
 
 	# 设置页毛玻璃（仿液态玻璃）：屏幕纹理模糊 + 深蓝染色
 	frost = ColorRect.new()
@@ -313,7 +350,24 @@ void fragment() {
 		launch_done = true
 		seen_version = APP_VERSION
 		rng.seed = 20261213
-		if shot_mode.begins_with("table"):
+		if shot_mode == "tableui":
+			# UI 对照截图：理牌列 + 己方回合操作组 + 右家出牌/左家不出，
+			# 与正式版截图同状态逐项核对位置（安全区在 _process 模拟）
+			set_bg = "oval3"
+			_start_game("full")
+			_finish_deal()
+			_sort_toggle()
+			broadcast = "石头 不出"
+			first_mark_seat = 0
+			played[3] = [_card("A", "♠"), _card("A", "♣"), _card("A", "♥"),
+				_card("J", "♠"), _card("J", "♣")]
+			combo_name[3] = "三带二"
+			pass_flag[1] = true
+			last_play = {"seat": 3, "cards": played[3],
+				"info": Guandan.classify(played[3], round_level)}
+			counts[3] = 22
+			_begin_turn(0)
+		elif shot_mode.begins_with("table"):
 			if shot_mode.length() > 5:
 				set_bg = "oval" + shot_mode.substr(5)
 			_start_game("full")
@@ -328,7 +382,26 @@ void fragment() {
 		elif shot_mode == "rules":
 			overlay = "rules"
 			overlay_t = 1.0
+		elif shot_mode == "ruleslan":
+			# 规则页滚动到底截图（局域网联机章）
+			overlay = "rules"
+			overlay_t = 1.0
+			rules_scroll = maxf(0.0, _rules_content_h()
+				- (_safe_h() - 36 - 62 - 78))
 		elif shot_mode == "lan":
+			if lan.nickname == "":
+				lan.nickname = "小明"
+			overlay = "lan"
+			overlay_t = 1.0
+		elif shot_mode in ["lanempty", "lanai", "lanfull"]:
+			# 大厅座位三状态截图：空座+添加按钮 / 已加 AI / 满座可开始
+			lan.nickname = "小明"
+			lan.create_room()
+			if shot_mode in ["lanai", "lanfull"]:
+				lan.host_add_ai(1)
+			if shot_mode == "lanfull":
+				lan.host_add_ai(2)
+				lan.host_add_ai(3)
 			overlay = "lan"
 			overlay_t = 1.0
 		elif shot_mode == "announce":
@@ -380,7 +453,22 @@ void fragment() {
 			phase = "settlement"
 			settlement_scroll = 0.0
 			settle_delay = -1.0
-		shot_t = 3.4 if shot_mode == "home" else 0.4
+		elif shot_mode == "homeweb":
+			# 网页版首页截图：无局域网联机入口，显示下载 App 提示横幅
+			shot_web = true
+		elif shot_mode == "apptip":
+			# 网页版下载 App 说明面板截图
+			shot_web = true
+			overlay = "apptip"
+			overlay_t = 1.0
+		elif shot_mode == "rulesweb":
+			# 网页版规则页截图：滚动到底，无局域网联机章
+			shot_web = true
+			overlay = "rules"
+			overlay_t = 1.0
+			rules_scroll = maxf(0.0, _rules_content_h()
+				- (_safe_h() - 36 - 62 - 78))
+	shot_t = 3.4 if shot_mode in ["home", "homeweb"] else 0.4
 
 
 func _card(rank: String, suit: String) -> Dictionary:
@@ -637,6 +725,9 @@ func _open_overlay(name: String) -> void:
 
 
 func _close_overlay() -> void:
+	if overlay == "lan" and lan != null and not lan.in_game \
+			and lan.state != "idle" and not lan.selftest_running:
+		lan.leave_room() # 等待中关大厅 = 离开房间（照正式版）
 	if overlay != "" and not overlay_closing:
 		overlay_closing = true
 		overlay_t = minf(overlay_t, 0.22)
@@ -986,8 +1077,16 @@ func _draw_card_back(r: Rect2, alpha: float = 1.0) -> void:
 
 # ---------------- 布局常量（TableView.body 原样） ----------------
 
+func _safe_w() -> float: # Swift geo.size.width（安全区宽）
+	return wp - safe_m * 2
+
+
+func _safe_h() -> float: # Swift geo.size.height（安全区高，横屏顶边距 0）
+	return hp - safe_b
+
+
 func _card_w() -> float:
-	return minf(58.0, maxf(46.0, wp / 14.3)) if wp > hp \
+	return minf(58.0, maxf(46.0, _safe_w() / 14.3)) if wp > hp \
 		else minf(50.0, maxf(38.0, wp / 11.5))
 
 
@@ -996,7 +1095,7 @@ func _hand_h() -> float:
 
 
 func _hand_top() -> float:
-	return hp - 4.0 - 46.0 - _hand_h()
+	return _safe_h() - 4.0 - 46.0 - _hand_h()
 
 
 func _action_pos() -> Vector2:
@@ -1007,23 +1106,23 @@ func _seat_center(seat: int) -> Vector2:
 	# seatBadge position：对家(2)顶中 y34，左(1)/右(3) x=margin+56 / w-margin-56，y=h*0.34
 	match seat:
 		1:
-			return Vector2(safe_m + 12 + 56, hp * 0.34)
+			return Vector2(safe_m + 12 + 56, _safe_h() * 0.34)
 		2:
 			return Vector2(wp / 2, 44 if finished.has(2) else 34)
 		3:
-			return Vector2(wp - safe_m - 12 - 56, hp * 0.34)
+			return Vector2(wp - safe_m - 12 - 56, _safe_h() * 0.34)
 		_:
-			return Vector2(safe_m + 12 + 47, hp - 23) # 己方进底部栏
+			return Vector2(safe_m + 12 + 47, _safe_h() - 23) # 己方进底部栏
 
 
 func _played_center(seat: int) -> Vector2:
 	match seat:
 		1:
-			return Vector2(wp * 0.29, hp * 0.38)
+			return Vector2(safe_m + _safe_w() * 0.29, _safe_h() * 0.38)
 		2:
-			return Vector2(wp / 2, hp * 0.31)
+			return Vector2(wp / 2, _safe_h() * 0.31)
 		3:
-			return Vector2(wp * 0.71, hp * 0.38)
+			return Vector2(safe_m + _safe_w() * 0.71, _safe_h() * 0.38)
 		_:
 			return Vector2(wp / 2 + 16, _hand_top() - 50)
 
@@ -1031,11 +1130,11 @@ func _played_center(seat: int) -> Vector2:
 func _clock_pos(seat: int) -> Vector2:
 	match seat:
 		1:
-			return Vector2(safe_m + 68, hp * 0.34 + 68)
+			return Vector2(safe_m + 68, _safe_h() * 0.34 + 68)
 		2:
 			return Vector2(wp / 2 - 136, 34)
 		3:
-			return Vector2(wp - safe_m - 68, hp * 0.34 + 68)
+			return Vector2(wp - safe_m - 68, _safe_h() * 0.34 + 68)
 		_:
 			return Vector2(wp / 2 - 96, _hand_top() - 62)
 
@@ -1090,7 +1189,7 @@ func _randomize_ai() -> void:
 			choices = pool
 		names[seat] = choices[rng.randi_range(0, choices.size() - 1)]
 	# 头像池男4女4：每局开局随机抽，男座位两张互不重复；
-	# 快速一局每局重抽（_start_game），完整对局整场不变（局间不调用本函数）
+	# 快速开始每局重抽（_start_game），完整对局整场不变（局间不调用本函数）
 	var male_pool := ["male1", "male2", "male3", "male4"]
 	var males: Array = []
 	for i in 2:
@@ -1099,8 +1198,8 @@ func _randomize_ai() -> void:
 		male_pool.remove_at(pick)
 	var female: String = ["female1", "female2", "female3", "female4"][
 		rng.randi_range(0, 3)]
-	tex_avatars = [tex_avatar_options["self"], tex_avatar_options[males[0]],
-		tex_avatar_options[males[1]], tex_avatar_options[female]]
+	avatar_keys = ["self", males[0], males[1], female]
+	_apply_avatar_keys()
 	if sound:
 		# 男声只有两组、女声一组：按座位固定分配，保证两男座位声音不同、
 		# 性别与头像/名字匹配（座位1/2男名池、座位3女名池）
@@ -1108,6 +1207,8 @@ func _randomize_ai() -> void:
 
 
 func _start_game(m: String) -> void:
+	net_selftest_fast = false
+	_net_reset()
 	mode = m
 	team_level_idx = [0, 0]
 	round_level = 2
@@ -1122,6 +1223,9 @@ func _start_game(m: String) -> void:
 
 func _restart_round() -> void:
 	# 重开本局：重新发牌，级别不变，名字不变，不进贡红桃3先出
+	if net_role == "guest":
+		broadcast = "只有房主可以重开本局"
+		return
 	trustee = false
 	match_over = false
 	state = "table"
@@ -1130,7 +1234,14 @@ func _restart_round() -> void:
 
 
 func _next_round() -> void:
+	if net_role == "guest":
+		broadcast = "等待房主结束房间" if mode == "quick" \
+			else "等待房主开始下一局"
+		return
 	if mode == "quick":
+		if net_role == "host" and lan != null:
+			lan.end_room_as_host()
+			_net_reset()
 		_go_home()
 		return
 	if match_over:
@@ -1148,6 +1259,10 @@ func _next_round() -> void:
 
 
 func _start_round(first: bool) -> void:
+	if not _selftest_fast_active():
+		net_selftest_fast = false
+	deal_seq_counter += 1
+	settlement_info = {}
 	game_token += 1
 	turn_seq += 1
 	hands = Guandan.deal(round_level, rng)
@@ -1203,6 +1318,7 @@ func _start_round(first: bool) -> void:
 	deal_prev_t = 0.0
 	phase = "dealing"
 	broadcast = "发牌中…"
+	_net_broadcast()
 
 
 func _do_tribute() -> Dictionary:
@@ -1285,10 +1401,11 @@ func _finish_deal() -> void:
 		+ "，红桃 " + Guandan.rank_text(round_level) + " 是逢人配。"
 	if not tribute_events.is_empty():
 		phase = "tribute"
-		tribute_t = 1.6
+		tribute_t = 0.3 if _selftest_fast_active() else 1.6
 		for ev in tribute_events:
 			_speak(int(ev["seat"]), str(ev["key"]), str(ev["text"]))
 		tribute_events = []
+		_net_broadcast()
 	else:
 		_begin_playing(leader)
 
@@ -1312,12 +1429,25 @@ func _begin_turn(seat: int) -> void:
 	turn_seq += 1
 	countdown = 15.0
 	ai_thinking_seat = -1
+	ai_has_pending = false
 	no_beat = false
+	if net_role == "guest":
+		phase = "my" if seat == 0 and not trustee else "ai"
+		if seat == 0 and not trustee:
+			_check_no_beat()
+		return
 	phase = "my" if seat == 0 and not trustee else "ai"
-	if seat != 0 or trustee:
+	if seat == 0 and trustee:
 		_schedule_ai(seat)
+	elif seat != 0:
+		if net_role == "host" and net_human_seats.has(seat) \
+				and not net_trustee_seats.has(seat):
+			pass # 远程真人思考中，等意图或房主倒计时超时
+		else:
+			_schedule_ai(seat)
 	else:
 		_check_no_beat()
+	_net_broadcast()
 
 
 func _check_no_beat() -> void:
@@ -1347,7 +1477,8 @@ func _schedule_ai(seat: int) -> void:
 	var complexity := float(hands[seat].size()) / 27.0 \
 		+ (0.35 if prev == null else (0.55 if bool(prev["is_bomb"]) else 0.15)) \
 		+ (0.2 if opponent_min <= 2 or partner_remaining <= 2 else 0.0)
-	ai_timer = clampf(1.05 + complexity * 0.9 + rng.randf_range(0.0, 0.25), 1.2, 2.5)
+	ai_timer = 0.05 if _selftest_fast_active() else clampf(
+		1.05 + complexity * 0.9 + rng.randf_range(0.0, 0.25), 1.2, 2.5)
 	ai_thinking_seat = seat
 	var decision := Guandan.decide(hands[seat], prev, round_level, {
 		"partner_winning": last_seat == partner,
@@ -1359,6 +1490,13 @@ func _schedule_ai(seat: int) -> void:
 
 
 func _go_home() -> void:
+	if net_role == "host" and lan != null:
+		lan.end_room_as_host()
+		_net_reset()
+	elif net_role == "guest" and lan != null:
+		lan.leave_room()
+		return
+	net_selftest_fast = false
 	game_token += 1
 	turn_seq += 1
 	state = "home"
@@ -1416,6 +1554,12 @@ func _play_mine() -> void:
 		return
 	if sound: sound.click()
 	no_beat = false
+	if net_role == "guest":
+		var ids: Array = []
+		for c in cards:
+			ids.append(int(c.get("id", -1)))
+		lan.guest_send_play(ids)
+		return
 	_do_play(0, cards)
 
 
@@ -1427,6 +1571,9 @@ func _pass_mine() -> void:
 		broadcast = "这一轮由你先出，不能不出"
 		return
 	no_beat = false
+	if net_role == "guest":
+		lan.guest_send_pass()
+		return
 	_do_pass(0)
 
 
@@ -1531,6 +1678,13 @@ func _do_play(seat: int, cards: Array) -> void:
 		var l: Array = lines[rng.randi_range(0, 1)]
 		_speak(int(prev_last["seat"]), l[0], l[1])
 	_remove_cards(seat, cards)
+	if net_role == "host":
+		net_event_seq += 1
+		var ev_ids: Array = []
+		for c in cards:
+			ev_ids.append(int(c.get("id", -1)))
+		last_net_event = {"seq": net_event_seq, "kind": "play",
+			"seat": seat, "cardIds": ev_ids, "bubble": bubble_text}
 	last_play = {"seat": seat, "cards": cards, "info": info}
 	played[seat] = cards
 	pass_flag[seat] = false
@@ -1577,6 +1731,10 @@ func _do_pass(seat: int) -> void:
 	hint_step = 0
 	_speak(seat, pick[0], pick[1])
 	_set_bubble(seat, pick[1])
+	if net_role == "host":
+		net_event_seq += 1
+		last_net_event = {"seq": net_event_seq, "kind": "pass",
+			"seat": seat, "cardIds": [], "bubble": pick[1]}
 	broadcast = names[seat] + " 不出"
 	_advance(seat)
 
@@ -1642,10 +1800,10 @@ func _settle() -> void:
 	settlement_text += " 本局倍数 ×" + str(res["multiplier"]) \
 		+ "（炸弹 " + str(bomb_count) + " 个）。\n" + rank_line
 	if mode == "quick":
-		settlement_text = "快速一局结果：" + ("我方获胜" if win_team == 0 else "对方获胜") \
+		settlement_text = "快速开始结果：" + ("我方获胜" if win_team == 0 else "对方获胜") \
 			+ " · 头游 " + names[int(f[0])] + " · " \
 			+ ("我方" if win_team == 0 else "对方") + "升 " + str(up) \
-			+ " 级。快速一局到此结束，点「再来一局」直接重开，或回到首页。\n" + rank_line
+			+ " 级。快速开始到此结束，点「再来一局」直接重开，或回到首页。\n" + rank_line
 	broadcast = settlement_title
 	if sound:
 		if win_team == 0: sound.win()
@@ -1669,8 +1827,14 @@ func _settle() -> void:
 			var lines := [["lose1", "这把输了"], ["lose2", "下局翻盘"]]
 			var l: Array = lines[rng.randi_range(0, 1)]
 			_speak(int(losers[0]), l[0], l[1])
+	if net_role == "host":
+		settlement_info = {"finished": f.duplicate(),
+			"winTeam": win_team, "partnerRank": partner_rank,
+			"up": up, "matchWin": match_over,
+			"bombCount": bomb_count, "roundLevelAfter": round_level}
 	phase = "settling"
-	settle_delay = 0.65
+	settle_delay = 0.25 if _selftest_fast_active() else 0.65
+	_net_broadcast()
 
 
 func _show_fx(info: Dictionary, cards: Array, seat: int) -> void:
@@ -1708,6 +1872,12 @@ func _show_fx(info: Dictionary, cards: Array, seat: int) -> void:
 
 
 func _speak(seat: int, key: String, _text: String) -> void:
+	if net_role == "host":
+		net_voice_seq += 1
+		recent_net_voices.append({"seq": net_voice_seq,
+			"seat": seat, "key": key})
+		while recent_net_voices.size() > 24:
+			recent_net_voices.remove_at(0)
 	if sound:
 		sound.speak(seat, key)
 
@@ -1884,6 +2054,12 @@ func _sort_toggle() -> void:
 
 
 func _set_trustee(on: bool) -> void:
+	if net_role == "guest":
+		trustee = on
+		if sound: sound.click()
+		lan.guest_send_trustee(on)
+		broadcast = "已开启托管，AI 替你出牌" if on else "已取消托管，恢复手动出牌"
+		return
 	trustee = on
 	if sound: sound.click()
 	if on:
@@ -1901,25 +2077,32 @@ func _set_trustee(on: bool) -> void:
 			turn_seq += 1
 			_check_no_beat()
 		broadcast = "已取消托管，恢复手动出牌"
+	_net_broadcast()
 
 
 func _on_timeout() -> void:
+	if net_role == "guest":
+		return # 房主权威超时，客人只显示倒计时
 	var seat := current_seat
 	if seat == 0 and trustee:
 		return
-	if seat != 0:
+	if seat != 0 and not (net_role == "host"
+			and net_human_seats.has(seat)
+			and not net_trustee_seats.has(seat)):
 		return # AI 由思考计时出牌
 	if not last_play.is_empty() and int(last_play["seat"]) != seat:
-		for i in selected.size():
-			selected[i] = false
+		if seat == 0:
+			for i in selected.size():
+				selected[i] = false
 		no_beat = false
 		_do_pass(seat)
 		broadcast = "考虑超时，自动不出"
 	else:
-		var lead := Guandan.timeout_lead(hand, round_level)
+		var lead := Guandan.timeout_lead(hands[seat], round_level)
 		if not lead.is_empty():
-			for i in selected.size():
-				selected[i] = false
+			if seat == 0:
+				for i in selected.size():
+					selected[i] = false
 			_do_play(seat, lead)
 			broadcast = "考虑超时，系统帮你出了最小的牌"
 
@@ -1936,6 +2119,10 @@ func _activate(id: String) -> void:
 			if sound: sound.click()
 			_haptic()
 			_open_overlay("lan")
+		"app_tip":
+			if sound: sound.click()
+			_haptic()
+			_open_overlay("apptip")
 		"settings":
 			if sound: sound.click()
 			if state == "table": _haptic()
@@ -1955,6 +2142,10 @@ func _activate(id: String) -> void:
 			if sound: sound.click()
 			_haptic()
 			_close_overlay()
+		"open_github":
+			if sound: sound.click()
+			_haptic()
+			OS.shell_open("https://github.com/qianboss1337/guan-dan")
 		"announce_ok":
 			if sound: sound.click()
 			_haptic()
@@ -1968,7 +2159,7 @@ func _activate(id: String) -> void:
 			var note := settlement_title
 			_go_home()
 			if was_quick and note != "":
-				quick_note = "快速一局结果：" + note
+				quick_note = "快速开始结果：" + note
 				quick_note_until = time + 4.0
 		"restart":
 			if sound: sound.click()
@@ -1979,6 +2170,10 @@ func _activate(id: String) -> void:
 			_haptic()
 			_next_round()
 		"play_again":
+			if net_role != "none":
+				broadcast = "等待房主结束房间" if net_role == "guest" \
+					else "联机对局请点回到首页结束房间"
+				return
 			if sound: sound.click()
 			_haptic()
 			_start_game("quick")
@@ -2021,8 +2216,16 @@ func _activate(id: String) -> void:
 			if sound: sound.click()
 			_haptic()
 			_save_settings()
+		"lan_create", "lan_join", "lan_ready", "lan_start", "lan_leave", "lan_selftest":
+			if sound: sound.click()
+			_haptic()
+			_lan_activate(id)
 		_:
-			if id.begins_with("suit_"):
+			if id.begins_with("lan_ai_add_") or id.begins_with("lan_ai_remove_"):
+				if sound: sound.click()
+				_haptic()
+				_lan_activate(id)
+			elif id.begins_with("suit_"):
 				_suit_pick(id.trim_prefix("suit_"))
 			elif id.begins_with("bg_"):
 				set_bg = id.trim_prefix("bg_")
@@ -2089,7 +2292,7 @@ func _scroll_overlay(dy: float) -> void:
 			settings_scroll = clampf(settings_scroll + dy, 0,
 				float(_settings_metrics()["max_scroll"]))
 		"rules":
-			var view_h := hp - 36 - 62 - 78
+			var view_h := _safe_h() - 36 - 62 - 78
 			rules_scroll = clampf(rules_scroll + dy, 0,
 				maxf(0.0, _rules_content_h() - view_h))
 		"changelog":
@@ -2102,22 +2305,35 @@ func _overlay_panel_rect() -> Rect2:
 			return _settings_panel()
 		"rules":
 			var pw := minf(720.0, wp - 48)
-			var ph := hp - 36
-			return Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+			var ph := _safe_h() - 36
+			return Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 		"changelog":
 			var pw2 := minf(680.0, wp - 56)
-			var ph2 := minf(248.0, hp - 32)
-			return Rect2((wp - pw2) / 2, (hp - ph2) / 2, pw2, ph2)
+			var ph2 := minf(248.0, _safe_h() - 32)
+			return Rect2((wp - pw2) / 2, (_safe_h() - ph2) / 2, pw2, ph2)
+		"apptip":
+			var pw4 := minf(640.0, wp - 56)
+			var ph4 := minf(300.0, _safe_h() - 32)
+			return Rect2((wp - pw4) / 2, (_safe_h() - ph4) / 2, pw4, ph4)
 		"lan":
-			var pw3 := minf(560.0, wp - 56)
-			return Rect2((wp - pw3) / 2, (hp - 250.0) / 2, pw3, 250.0)
+			var pw3 := minf(836.0, wp - 28)
+			var ph3 := minf(412.0, _safe_h() - 12)
+			return Rect2((wp - pw3) / 2, (_safe_h() - ph3) / 2, pw3, ph3)
 	return Rect2()
+
+
+func _on_launch_done() -> void:
+	# 启动动画播完：自由旋转，左右横屏都能用、往哪边转翻到哪边；
+	# 竖屏时 _draw_dyn 显示旋转提示，不锁死单一方向
+	if not OS.has_feature("web"):
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
 
 
 func _press(pos: Vector2) -> void:
 	_start_bgm() # 浏览器要求手势后出声
 	if not launch_done:
 		launch_done = true
+		_on_launch_done()
 		return
 	if state == "table" and phase == "dealing":
 		return # 发牌不可跳过：吞掉全部点按（DealCanvasView.hitTest）
@@ -2207,7 +2423,7 @@ func _press(pos: Vector2) -> void:
 			return
 	if state == "table" and phase != "dealing" and phase != "settlement":
 		if trustee:
-			if pos.y > _hand_top() and pos.y < hp - 46:
+			if pos.y > _hand_top() and pos.y < _safe_h() - 46:
 				press_kind = "trustee_hand"
 			peek = phase in ["my", "ai"]
 			return
@@ -2216,7 +2432,10 @@ func _press(pos: Vector2) -> void:
 			no_beat = false
 			for i in selected.size():
 				selected[i] = false
-			_do_pass(0)
+			if net_role == "guest":
+				lan.guest_send_pass()
+			else:
+				_do_pass(0)
 			press_kind = ""
 			return
 		if idx >= 0 and phase in ["my", "ai", "tribute"]:
@@ -2355,7 +2574,10 @@ func _release(pos: Vector2) -> void:
 					no_beat = false
 					for i in selected.size():
 						selected[i] = false
-					_do_pass(0)
+					if net_role == "guest":
+						lan.guest_send_pass()
+					else:
+						_do_pass(0)
 				else:
 					for i in selected.size():
 						selected[i] = false
@@ -2366,7 +2588,7 @@ func _release(pos: Vector2) -> void:
 
 
 func _float_card_w() -> float:
-	return minf(64.0, maxf(42.0, wp * 0.075))
+	return minf(64.0, maxf(42.0, _safe_w() * 0.075))
 
 
 func _hand_rects() -> Array:
@@ -2461,8 +2683,8 @@ func _slider_rect() -> Rect2:
 
 func _settings_panel() -> Rect2:
 	var pw := minf(800.0, wp - 48)
-	var ph := minf(470.0, hp - 24)
-	return Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+	var ph := minf(470.0, _safe_h() - 24)
+	return Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 
 
 # ---------------- 每帧更新 ----------------
@@ -2480,19 +2702,29 @@ func _process(delta: float) -> void:
 	W = vp.x
 	H = vp.y
 	if W >= H:
-		s = minf(W / 852.0, H / 393.0)
+		s = minf(W / 956.0, H / 440.0)
 	else:
-		s = minf(W / 393.0, H / 852.0)
+		s = minf(W / 440.0, H / 956.0)
 	wp = W / s
 	hp = H / s
 	safe_m = 0.0
+	safe_b = 0.0
 	if wp > hp:
 		var sa := DisplayServer.get_display_safe_area()
 		var win := DisplayServer.window_get_size()
-		if win.x > 0 and sa.size.x > 0 and sa.size.x <= win.x:
-			var l := float(sa.position.x) / s
-			var r := float(win.x - sa.position.x - sa.size.x) / s
+		if win.x > 0 and win.y > 0 and sa.size.x > 0 and sa.size.x <= win.x:
+			# sa/win 是窗口物理像素，换算 pt 用窗口像素/pt（非视口 s）
+			var ppx := float(win.x) / wp
+			var ppy := float(win.y) / hp
+			var l := float(sa.position.x) / ppx
+			var r := float(win.x - sa.position.x - sa.size.x) / ppx
 			safe_m = clampf(maxf(l, r), 0.0, 59.0)
+			safe_b = clampf(float(win.y - sa.position.y - sa.size.y) / ppy,
+				0.0, 34.0)
+	if shot_mode.begins_with("table") or shot_mode == "lan":
+		# 截图同角度对照：模拟 Hayden iPhone 16 Pro Max 安全区
+		safe_m = 59.0
+		safe_b = 21.0
 	if sel_lift.size() != hand.size():
 		sel_lift.resize(hand.size())
 		for i in sel_lift.size():
@@ -2528,6 +2760,7 @@ func _process(delta: float) -> void:
 		launch_t += delta
 		if launch_t >= 2.3:
 			launch_done = true
+			_on_launch_done()
 
 	for i in range(particles.size() - 1, -1, -1):
 		var p: Dictionary = particles[i]
@@ -2558,7 +2791,7 @@ func _process(delta: float) -> void:
 		if phase == "dealing":
 			if not shot_freeze:
 				deal_prev_t = deal_t
-				deal_t += delta
+				deal_t += delta * (4.7 if _selftest_fast_active() else 1.0)
 				_deal_schedule(deal_prev_t, deal_t)
 				_update_deal_counts()
 				if deal_t >= 2.82:
@@ -2566,11 +2799,17 @@ func _process(delta: float) -> void:
 		elif phase == "tribute":
 			tribute_t -= delta
 			if tribute_t <= 0.0:
-				_begin_playing(pending_leader)
+				if net_role == "guest":
+					phase = "my" if current_seat == 0 and not trustee else "ai"
+					if current_seat == 0 and not trustee:
+						_check_no_beat()
+				else:
+					_begin_playing(pending_leader)
 		elif phase == "settling":
 			settle_delay -= delta
 			if settle_delay <= 0.0:
 				phase = "settlement"
+				_net_broadcast()
 		elif phase in ["my", "ai"]:
 			countdown -= delta
 			if countdown <= 5.0 and countdown > 4.0 and urge_turn != turn_seq:
@@ -2584,7 +2823,12 @@ func _process(delta: float) -> void:
 						var u: Array = urges[rng.randi_range(0, 2)]
 						var seat: int = others[rng.randi_range(0, others.size() - 1)]
 						_speak(seat, u[0], u[1]) # 催促只语音不气泡
-			if phase == "ai":
+			if phase == "ai" and net_role == "host" \
+					and net_human_seats.has(current_seat) \
+					and not net_trustee_seats.has(current_seat) \
+					and countdown <= 0.0:
+				_on_timeout()
+			elif phase == "ai":
 				ai_timer -= delta
 				if ai_timer <= 0.0 and ai_has_pending:
 					ai_has_pending = false
@@ -2595,13 +2839,21 @@ func _process(delta: float) -> void:
 						_do_pass(seat)
 					else:
 						_do_play(seat, cards)
-			elif countdown <= 0.0:
+			elif countdown <= 0.0 and net_role != "guest":
 				_on_timeout()
 	if fx_t >= 0.0:
 		fx_t += delta
 		if fx_t > 1.15:
 			fx_t = -1.0
 
+	_layout_lan_inputs()
+	if not pending_guest_snapshot.is_empty() and phase == "dealing":
+		var remain := 2.82 - float(Time.get_ticks_msec()
+			- guest_deal_started_msec) / 1000.0
+		if remain <= 0.01:
+			var snap := pending_guest_snapshot
+			pending_guest_snapshot = {}
+			_net_apply_snapshot(snap, true)
 	if frost:
 		frost.visible = overlay == "settings"
 		if frost.visible:
@@ -2665,7 +2917,7 @@ func _bg_signature() -> String:
 		team_level_idx, finished, no_beat, ai_thinking_seat,
 		str(hands[2].size()) if finished.has(0) else "",
 		card_tex_ready, int(countdown) if phase == "my" else 0,
-		int(safe_m), str(sel_lift), quick_note])
+		int(safe_m), int(safe_b), str(sel_lift), quick_note, avatar_keys, net_role])
 
 
 func _overlay_signature() -> String:
@@ -2674,7 +2926,7 @@ func _overlay_signature() -> String:
 		set_vib, set_fps, set_scale, set_bg, card_tex_ready,
 		int(overlay_t * 20), overlay_closing, announce_show,
 		int(announce_t * 20), phase, int(settlement_scroll),
-		int(safe_m)])
+		int(safe_m), int(safe_b), _lan_sig()])
 
 
 func _dyn_active() -> bool:
@@ -2689,13 +2941,13 @@ func _step_float_cards(delta: float) -> void:
 	# HomeView.step 物理：随机转向、目标速度、中央排斥、牌间分离、边界柔和转向
 	var cw := _float_card_w()
 	var margin := cw * 0.72
-	var zone := Rect2(wp * 0.20, hp * 0.24, wp * 0.60, hp * 0.56)
+	var zone := Rect2(safe_m + _safe_w() * 0.20, _safe_h() * 0.24, _safe_w() * 0.60, _safe_h() * 0.56)
 	var zc := zone.get_center()
 	for i in float_cards.size():
 		var c: Dictionary = float_cards[i]
 		if not c["placed"]:
-			c["pos"] = Vector2((c["rel"] as Vector2).x * wp,
-				(c["rel"] as Vector2).y * hp)
+			c["pos"] = Vector2(safe_m + (c["rel"] as Vector2).x * _safe_w(),
+				(c["rel"] as Vector2).y * _safe_h())
 			c["placed"] = true
 		if i == drag_card:
 			continue
@@ -2724,26 +2976,26 @@ func _step_float_cards(delta: float) -> void:
 				var overlap := 1.0 - dist / desired
 				vel += d / dist * (620.0 * overlap * overlap + 90.0 * overlap) * delta
 		var soft := 56.0
-		if pos.x < margin + soft:
-			vel.x += (margin + soft - pos.x) * 2.6 * delta
-		if pos.x > wp - margin - soft:
-			vel.x -= (pos.x - (wp - margin - soft)) * 2.6 * delta
+		if pos.x < safe_m + margin + soft:
+			vel.x += (safe_m + margin + soft - pos.x) * 2.6 * delta
+		if pos.x > wp - safe_m - margin - soft:
+			vel.x -= (pos.x - (wp - safe_m - margin - soft)) * 2.6 * delta
 		if pos.y < margin + soft:
 			vel.y += (margin + soft - pos.y) * 2.6 * delta
-		if pos.y > hp - margin - soft:
-			vel.y -= (pos.y - (hp - margin - soft)) * 2.6 * delta
+		if pos.y > _safe_h() - margin - soft:
+			vel.y -= (pos.y - (_safe_h() - margin - soft)) * 2.6 * delta
 		pos += vel * delta
-		if pos.x < margin:
-			pos.x = margin
+		if pos.x < safe_m + margin:
+			pos.x = safe_m + margin
 			vel.x = absf(vel.x) * 0.85
-		if pos.x > wp - margin:
-			pos.x = wp - margin
+		if pos.x > wp - safe_m - margin:
+			pos.x = wp - safe_m - margin
 			vel.x = -absf(vel.x) * 0.85
 		if pos.y < margin:
 			pos.y = margin
 			vel.y = absf(vel.y) * 0.85
-		if pos.y > hp - margin:
-			pos.y = hp - margin
+		if pos.y > _safe_h() - margin:
+			pos.y = _safe_h() - margin
 			vel.y = -absf(vel.y) * 0.85
 		c["pos"] = pos
 		c["vel"] = vel
@@ -2793,11 +3045,11 @@ func _draw_layer(layer: int, node: CanvasItem) -> void:
 
 func _draw_dyn() -> void:
 	# 动态层：每帧只重绘动画元素，静态画面在 bg 层保留
+	if not launch_done:
+		_draw_launch() # 竖屏先播启动动画（正式版顺序）
+		return
 	if hp > wp:
 		_draw_rotate()
-		return
-	if not launch_done:
-		_draw_launch()
 		return
 	if state == "home":
 		_draw_float_cards()
@@ -2808,7 +3060,7 @@ func _draw_dyn() -> void:
 			_draw_badge_dynamics(2, _seat_center(2), false)
 			_draw_badge_dynamics(1, _seat_center(1), false)
 			_draw_badge_dynamics(3, _seat_center(3), false)
-			_draw_badge_dynamics(0, Vector2(safe_m + 12 + 47, hp - 23), true)
+			_draw_badge_dynamics(0, Vector2(safe_m + 12 + 47, _safe_h() - 23), true)
 		if phase == "tribute":
 			_draw_tribute_panel()
 		if phase == "ai" and not peek and not (trustee and current_seat == 0):
@@ -2900,13 +3152,14 @@ func _ornament(cx: float, cy: float, w: float, flipped: bool) -> void:
 
 func _draw_home() -> void:
 	_draw_home_bg()
-	# VStack(spacing10) 居中：标题块 + 模式卡 + 联机 + 规则/设置
+	# VStack(spacing10) 居中：标题块 + 模式卡 + 联机行（网页版为下载 App 提示横幅）+ 规则/设置
+	var show_lan := not _is_web()
 	var title_h := 62.0 + 6 + 17
 	var mode_h := 97.0
 	var lan_h := 41.0
 	var small_h := 39.0
-	var total := title_h + mode_h + lan_h + small_h + 30
-	var y := (hp - total) / 2
+	var total := title_h + mode_h + lan_h + small_h + 30.0
+	var y := (_safe_h() - total) / 2
 	# 标题 52pt black rounded 金渐变双阴影
 	_text(wp / 2, y + 34, "一起来掼蛋", 52, Color(GOLD.r, GOLD.g, GOLD.b, 0.45))
 	_text_shadow(wp / 2, y + 31, "一起来掼蛋", 52, GOLD_LIGHT,
@@ -2919,29 +3172,48 @@ func _draw_home() -> void:
 	_ornament(wp / 2 + sub_w / 2 + 10 + 32, sub_y, 64, false)
 	y += title_h + 10
 	# 模式卡左右并排：宽 min(300, w*0.36)，间距16
-	var bw := minf(300.0, wp * 0.36)
+	var bw := minf(300.0, _safe_w() * 0.36)
 	var x0 := (wp - bw * 2 - 16) / 2
-	_mode_card(Rect2(x0, y, bw, mode_h), "quick", "轻松短局", "快速一局",
+	_mode_card(Rect2(x0, y, bw, mode_h), "quick", "轻松短局", "快速开始",
 		"只打一副牌 · 打完立即结算", false)
 	_mode_card(Rect2(x0 + bw + 16, y, bw, mode_h), "full", "经典长局", "完整对局",
 		"升级打 A · 进贡还贡，一路打到过 A", true)
 	y += mode_h + 10
-	# 局域网联机一排：padding h30 v9，图标+19pt标题+12.5pt说明
-	var lan_title := "局域网联机"
-	var lan_desc := "同 WiFi · AI 补位"
-	var lan_w := 30 * 2 + 20 + 8 + _text_w(lan_title, 19) + 8 + _text_w(lan_desc, 12.5)
-	var lan_r := Rect2((wp - lan_w) / 2, y, lan_w, lan_h)
-	if overlay == "":
-		_add_btn("lan", lan_r)
-	_navy_gold_btn(lan_r, false, false, false, press_button == "lan" and press_kind == "button")
-	var lx := lan_r.position.x + 30
-	_icon("wifi", Vector2(lx + 10, y + lan_h / 2), 19, GOLD_LIGHT)
-	lx += 20 + 8
-	_text_left(lx, y + lan_h / 2, lan_title, 19, GOLD_LIGHT)
-	lx += _text_w(lan_title, 19) + 8
-	_text_left(lx, y + lan_h / 2, lan_desc, 12.5,
-		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
-	y += lan_h + 10
+	if show_lan:
+		# 局域网联机一排：padding h30 v9，图标+19pt标题+12.5pt说明（网页版删除此入口）
+		var lan_title := "局域网联机"
+		var lan_desc := "同 WiFi · 可添加 AI"
+		var lan_w := 30 * 2 + 20 + 8 + _text_w(lan_title, 19) + 8 + _text_w(lan_desc, 12.5)
+		var lan_r := Rect2((wp - lan_w) / 2, y, lan_w, lan_h)
+		if overlay == "":
+			_add_btn("lan", lan_r)
+		_navy_gold_btn(lan_r, false, false, false, press_button == "lan" and press_kind == "button")
+		var lx := lan_r.position.x + 30
+		_icon("wifi", Vector2(lx + 10, y + lan_h / 2), 19, GOLD_LIGHT)
+		lx += 20 + 8
+		_text_left(lx, y + lan_h / 2, lan_title, 19, GOLD_LIGHT)
+		lx += _text_w(lan_title, 19) + 8
+		_text_left(lx, y + lan_h / 2, lan_desc, 12.5,
+			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
+		y += lan_h + 10
+	else:
+		# 网页版提示横幅：局域网联机请下载 App 版，点击看说明
+		var tip_txt := "局域网联机请下载 App 版 · 同 WiFi 与好友同桌对局"
+		var tip_w := 30 * 2 + 24 + 8 + _text_w(tip_txt, 16.5) + 8 + _text_w(">", 16.5)
+		var tip_r := Rect2((wp - tip_w) / 2, y, tip_w, lan_h)
+		if overlay == "":
+			_add_btn("app_tip", tip_r)
+		_navy_gold_btn(tip_r, false, false, false,
+			press_button == "app_tip" and press_kind == "button")
+		var tx := tip_r.position.x + 30
+		cv.draw_string(emoji_font, Vector2(tx * s, (y + lan_h / 2 + 8) * s),
+			"📶", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
+		tx += 24 + 8
+		_text_left(tx, y + lan_h / 2, tip_txt, 16.5, GOLD_LIGHT)
+		tx += _text_w(tip_txt, 16.5) + 8
+		_text_left(tx, y + lan_h / 2, ">", 16.5,
+			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
+		y += lan_h + 10
 	# 规则/设置小按钮并排 spacing14，padding h26 v10，16pt
 	var small_defs := [["rules", "规则", "book"], ["settings", "设置", "gear"]]
 	var widths: Array = []
@@ -2962,7 +3234,7 @@ func _draw_home() -> void:
 		sx += widths[i] + 14
 	# 版本号右下 trailing16 bottom10，13pt goldLight0.85
 	var vt := APP_VERSION
-	_text_left(wp - safe_m - 16 - _text_w(vt, 13), hp - 10 - 6.5, vt, 13,
+	_text_left(wp - safe_m - 16 - _text_w(vt, 13), _safe_h() - 10 - 6.5, vt, 13,
 		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.85))
 	if quick_note != "":
 		var qw := _text_w(quick_note, 15) + 36
@@ -2995,8 +3267,8 @@ func _draw_float_cards() -> void:
 	for i in float_cards.size():
 		var c: Dictionary = float_cards[i]
 		if not c["placed"]:
-			c["pos"] = Vector2((c["rel"] as Vector2).x * wp,
-				(c["rel"] as Vector2).y * hp)
+			c["pos"] = Vector2(safe_m + (c["rel"] as Vector2).x * _safe_w(),
+				(c["rel"] as Vector2).y * _safe_h())
 			c["placed"] = true
 		var scale := 1.14 if i == drag_card else 1.0
 		cv.draw_set_transform((c["pos"] as Vector2) * s, float(c["rot"]),
@@ -3053,13 +3325,16 @@ func _draw_status_bar() -> void:
 	# 左上状态栏照 iOS v2.1.8 StatusBarView：时间13粗 + WiFi图标/文字11.5
 	# + 电量百分比11.5/电池图标24x12，间距7，胶囊黑0.45金边0.35，
 	# 内边距横10竖4，位置 leading12 top6，首页牌桌都显示，帧率排右侧
+	# 网页版不显示电量：电池图标和百分比整段去掉，胶囊宽度自适应
 	var dt := Time.get_time_dict_from_system()
 	var time_txt := "%02d:%02d" % [dt["hour"], dt["minute"]]
 	var net_txt := "WiFi" if net_online else "无网络"
+	var show_batt := not _is_web()
 	var batt_txt := ("%d%%" % batt_percent) if batt_percent >= 0 else ""
 	var cream := Color(CREAM.r, CREAM.g, CREAM.b, 0.95)
-	var w := 20.0 + _text_w(time_txt, 13) + 7 + 13 + 3 + _text_w(net_txt, 11.5) \
-		+ 7 + (0.0 if batt_txt == "" else _text_w(batt_txt, 11.5) + 3) + 24 + 1 + 2
+	var w := 20.0 + _text_w(time_txt, 13) + 7 + 13 + 3 + _text_w(net_txt, 11.5)
+	if show_batt:
+		w += 7 + (0.0 if batt_txt == "" else _text_w(batt_txt, 11.5) + 3) + 24 + 1 + 2
 	var r := Rect2(safe_m + 12, 6, w, 24)
 	_rrect(r, Color(0, 0, 0, 0.45), Color(GOLD.r, GOLD.g, GOLD.b, 0.35), 1, 12)
 	var cy := r.get_center().y
@@ -3071,28 +3346,30 @@ func _draw_status_bar() -> void:
 		cv.draw_line(P(x, cy + 5), P(x + 13, cy - 5), cream, 1.4 * s, true)
 	x += 13 + 3
 	_text_left(x, cy, net_txt, 11.5, cream)
-	x += _text_w(net_txt, 11.5) + 7
-	if batt_txt != "":
-		_text_left(x, cy, batt_txt, 11.5, cream)
-		x += _text_w(batt_txt, 11.5) + 3
-	# 电池图标照 iOS：外框24x12圆角3.5，填充宽20*电量高8左内边2，
-	# 低电量红、正常绿，充电叠白色闪电，正极小凸起2x5
-	var br := Rect2(x, cy - 6, 24, 12)
-	_rrect(br, Color(0, 0, 0, 0), Color(CREAM.r, CREAM.g, CREAM.b, 0.8), 1, 3.5)
-	if batt_percent > 0:
-		var low := batt_percent <= 20 and not batt_charging
-		_rrect(Rect2(x + 2, cy - 4, 20.0 * batt_percent / 100.0, 8),
-			Color.RED if low else Color(0.35, 0.85, 0.45),
-			Color(0, 0, 0, 0), 0, 2)
-	if batt_charging:
-		var bc := Vector2(x + 12, cy)
-		cv.draw_colored_polygon(PackedVector2Array([
-			P(bc.x + 1.5, bc.y - 4.5), P(bc.x - 2.5, bc.y + 0.5),
-			P(bc.x - 0.2, bc.y + 0.5), P(bc.x - 1.5, bc.y + 4.5),
-			P(bc.x + 2.5, bc.y - 0.5), P(bc.x + 0.2, bc.y - 0.5)]),
-			Color.WHITE)
-	_rrect(Rect2(x + 25, cy - 2.5, 2, 5),
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.8), Color(0, 0, 0, 0), 0, 1)
+	x += _text_w(net_txt, 11.5)
+	if show_batt:
+		x += 7
+		if batt_txt != "":
+			_text_left(x, cy, batt_txt, 11.5, cream)
+			x += _text_w(batt_txt, 11.5) + 3
+		# 电池图标照 iOS：外框24x12圆角3.5，填充宽20*电量高8左内边2，
+		# 低电量红、正常绿，充电叠白色闪电，正极小凸起2x5
+		var br := Rect2(x, cy - 6, 24, 12)
+		_rrect(br, Color(0, 0, 0, 0), Color(CREAM.r, CREAM.g, CREAM.b, 0.8), 1, 3.5)
+		if batt_percent > 0:
+			var low := batt_percent <= 20 and not batt_charging
+			_rrect(Rect2(x + 2, cy - 4, 20.0 * batt_percent / 100.0, 8),
+				Color.RED if low else Color(0.35, 0.85, 0.45),
+				Color(0, 0, 0, 0), 0, 2)
+		if batt_charging:
+			var bc := Vector2(x + 12, cy)
+			cv.draw_colored_polygon(PackedVector2Array([
+				P(bc.x + 1.5, bc.y - 4.5), P(bc.x - 2.5, bc.y + 0.5),
+				P(bc.x - 0.2, bc.y + 0.5), P(bc.x - 1.5, bc.y + 4.5),
+				P(bc.x + 2.5, bc.y - 0.5), P(bc.x + 0.2, bc.y - 0.5)]),
+				Color.WHITE)
+		_rrect(Rect2(x + 25, cy - 2.5, 2, 5),
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.8), Color(0, 0, 0, 0), 0, 1)
 	if set_fps:
 		var ft := str(fps_value) + " FPS"
 		var fr := Rect2(r.position.x + r.size.x + 8, 6, _text_w(ft, 12) + 16, 22)
@@ -3107,7 +3384,7 @@ func _draw_launch() -> void:
 		["J", "♣"], ["10", "♥"], ["大王", ""]]
 	var cw := minf(86.0, wp * 0.115)
 	var ch := cw * 1.42
-	var fan_y := hp * 0.37
+	var fan_y := _safe_h() * 0.37
 	for i in fan.size():
 		var spread := float(i - 3)
 		var p := clampf((t - 0.15 - i * 0.07) / 0.75, 0.0, 1.0)
@@ -3126,9 +3403,9 @@ func _draw_launch() -> void:
 		Color(0, 0, 0, 0.6 * ta), 3)
 	_text(wp / 2, fan_y + ch * 0.5 + 98, "◆ 两副牌 · 逢人配 · 升级打 A ◆", 14,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85 * clampf((t - 1.05) / 0.45, 0, 1)))
-	_text(wp / 2, hp - 34, "点按跳过", 12,
+	_text(wp / 2, _safe_h() - 34, "点按跳过", 12,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.45 * clampf((t - 0.9) / 0.5, 0, 1)))
-	_text(wp / 2, hp - 16, APP_VERSION, 13,
+	_text(wp / 2, _safe_h() - 16, APP_VERSION, 13,
 		Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b,
 			0.85 * clampf((t - 1.2) / 0.5, 0, 1)))
 
@@ -3183,8 +3460,8 @@ func _draw_bubbles() -> void:
 	var margin := safe_m + 12.0
 	var positions := {
 		2: Vector2(wp / 2 + 122, 84),
-		1: Vector2(margin + 140, hp * 0.34 - 44),
-		3: Vector2(wp - margin - 140, hp * 0.34 - 44),
+		1: Vector2(margin + 140, _safe_h() * 0.34 - 44),
+		3: Vector2(wp - margin - 140, _safe_h() * 0.34 - 44),
 		0: Vector2(margin + 118, _hand_top() - 22),
 	}
 	for seat in bubble.keys():
@@ -3239,7 +3516,7 @@ func _draw_tribute_panel() -> void:
 	if lines.is_empty():
 		lines = [tribute_note]
 	var ph := 18.0 + 30.0 + 8.0 + lines.size() * 22.0 + 18.0
-	var r := Rect2((wp - pw) / 2, hp * 0.44 - ph / 2, pw, ph)
+	var r := Rect2((wp - pw) / 2, _safe_h() * 0.44 - ph / 2, pw, ph)
 	_shadow(r, Color(0, 0, 0, 0.55 * a), 22, 10)
 	_grad_rect(r, Color(NAVY_LIGHT.r, NAVY_LIGHT.g, NAVY_LIGHT.b, 0.96 * a),
 		Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, 0.96 * a), 22)
@@ -3266,7 +3543,7 @@ func _settlement_lines() -> Array:
 
 func _settlement_max_scroll() -> float:
 	var lines := _settlement_lines()
-	return maxf(0.0, lines.size() * 25.0 - hp * 0.42)
+	return maxf(0.0, lines.size() * 25.0 - _safe_h() * 0.42)
 
 
 func _draw_settlement() -> void:
@@ -3274,10 +3551,10 @@ func _draw_settlement() -> void:
 	cv.draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, 0.5))
 	var pw := minf(560.0, wp - 48)
 	var lines := _settlement_lines()
-	var text_h := minf(lines.size() * 25.0, hp * 0.42)
+	var text_h := minf(lines.size() * 25.0, _safe_h() * 0.42)
 	var ph := 28.0 + 40.0 + 14.0 + text_h + 14.0 + 50.0 + 28.0
-	ph = minf(ph, hp - 24)
-	var r := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+	ph = minf(ph, _safe_h() - 24)
+	var r := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 	_shadow(r, Color(0, 0, 0, 0.6), 22, 10)
 	_grad_rect(r, NAVY_LIGHT, NAVY_DEEP, 22)
 	_rrect(r, Color(0, 0, 0, 0), GOLD, 1.8, 22)
@@ -3301,7 +3578,15 @@ func _draw_settlement() -> void:
 			P(sx + 5, sy + 4), P(sx, sy + 11)]),
 			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.7))
 	var by := r.position.y + ph - 28 - 50
-	if mode == "quick":
+	if net_role == "guest":
+		var glabel := "回到首页" if mode == "quick" else "等待房主开始下一局"
+		var gbw := _text_w(glabel, 20) + 104
+		var gb := Rect2(r.get_center().x - gbw / 2, by, gbw, 50)
+		_navy_gold_btn(gb, true)
+		_text(gb.get_center().x, gb.get_center().y, glabel, 20,
+			Color(0.25, 0.15, 0.0))
+		_add_btn("home" if mode == "quick" else "next_round", gb)
+	elif mode == "quick":
 		var bw := minf(210.0, (pw - 72 - 16) / 2)
 		var b1 := Rect2(r.get_center().x - bw - 8, by, bw, 50)
 		var b2 := Rect2(r.get_center().x + 8, by, bw, 50)
@@ -3599,18 +3884,18 @@ func _tag_color(tag: String) -> Color:
 
 func _draw_bottom_bar() -> void:
 	# 底栏背景全宽高50（bottomBarH+4）顶部金线；控件高46
-	var bar := Rect2(0, hp - 48, wp, 50)
+	var bar := Rect2(0, _safe_h() - 48, wp, 50)
 	cv.draw_rect(RR(bar), Color(0.03, 0.05, 0.10, 0.72))
-	cv.draw_rect(R(0, hp - 48, wp, 1), Color(GOLD.r, GOLD.g, GOLD.b, 0.45))
+	cv.draw_rect(R(0, _safe_h() - 48, wp, 1), Color(GOLD.r, GOLD.g, GOLD.b, 0.45))
 	# 己方紧凑徽章左下
-	_draw_seat_badge(0, Vector2(safe_m + 12 + 47, hp - 23), true)
+	_draw_seat_badge(0, Vector2(safe_m + 12 + 47, _safe_h() - 23), true)
 	if overlay != "":
 		return
 	# 花色按钮中央 36x36 spacing8
 	var suits := ["♠", "♥", "♣", "♦"]
 	var sx := wp / 2 - (36 * 4 + 8 * 3) / 2
 	for i in 4:
-		var r := Rect2(sx + i * 44, hp - 23 - 18, 36, 36)
+		var r := Rect2(sx + i * 44, _safe_h() - 23 - 18, 36, 36)
 		_add_btn("suit_" + suits[i], r)
 		var has: bool = _suit_available(suits[i])
 		var active := _is_my_turn()
@@ -3632,7 +3917,7 @@ func _draw_bottom_bar() -> void:
 		total += w2
 	var x := wp - safe_m - 12 - total
 	for i in labels.size():
-		var r := Rect2(x, hp - 23 - 17.5, widths[i], 35)
+		var r := Rect2(x, _safe_h() - 23 - 17.5, widths[i], 35)
 		_add_btn(labels[i][0], r)
 		_navy_gold_btn(r, labels[i][0] == "trustee" and trustee, false, false,
 			press_button == labels[i][0] and press_kind == "button")
@@ -3769,14 +4054,14 @@ func _kf(t: float, values: Array, times: Array) -> float:
 
 func _pile_pos(seat: int) -> Vector2:
 	# pilePosition：左右内移避徽章，对家顶中
-	var side_x := minf(198.0, wp * 0.27)
+	var side_x := minf(198.0, _safe_w() * 0.27)
 	match seat:
 		1:
-			return Vector2(side_x, hp * 0.38)
+			return Vector2(safe_m + side_x, _safe_h() * 0.38)
 		2:
-			return Vector2(wp / 2, maxf(130.0, hp * 0.26))
+			return Vector2(wp / 2, maxf(130.0, _safe_h() * 0.26))
 		3:
-			return Vector2(wp - side_x, hp * 0.38)
+			return Vector2(wp - safe_m - side_x, _safe_h() * 0.38)
 	return Vector2(wp / 2, _hand_top() - 66)
 
 
@@ -3797,7 +4082,7 @@ func _draw_deal_card_centered(center: Vector2, cw: float, rot: float,
 func _draw_dealing() -> void:
 	# 中央牌堆 (w/2, h*0.40) 逆时针连发己方→右→对→左，
 	# 己方牌面飞入抬高底排→理牌滑入， 三家落摞，级牌提示+首出标记
-	var deck := Vector2(wp / 2, hp * 0.40)
+	var deck := Vector2(wp / 2, _safe_h() * 0.40)
 	var t := deal_t
 	# 三家落摞（飞牌之下）：8 张牌背 36 宽随落牌逐张出现
 	for seat in [1, 2, 3]:
@@ -3922,11 +4207,11 @@ func _draw_dealing() -> void:
 		var tw := _text_w("发牌中…", 15)
 		var th := 15.0 * 1.25
 		var pill := Rect2(wp / 2 - (tw + 32) / 2,
-			hp * 0.40 + 64 - (th + 12) / 2, tw + 32, th + 12)
+			_safe_h() * 0.40 + 64 - (th + 12) / 2, tw + 32, th + 12)
 		_rrect(pill, Color(0, 0, 0, 0.45 * pill_alpha),
 			Color(GOLD.r, GOLD.g, GOLD.b, 0.55 * pill_alpha),
 			1.0, pill.size.y / 2)
-		_text(wp / 2, hp * 0.40 + 64, "发牌中…", 15,
+		_text(wp / 2, _safe_h() * 0.40 + 64, "发牌中…", 15,
 			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, pill_alpha))
 	# 中央级牌提示：2.14 浮现放大，2.60 后淡出至 2.82
 	if t >= DEAL_LEVEL_START:
@@ -3935,7 +4220,7 @@ func _draw_dealing() -> void:
 		var p_scale := _kf(t, [0.72, 1.0, 1.0],
 			[DEAL_LEVEL_START, DEAL_LEVEL_START + 0.24, DEAL_TOTAL])
 		if p_alpha > 0.003:
-			_draw_level_prompt(Vector2(wp / 2, hp * 0.42), p_scale, p_alpha)
+			_draw_level_prompt(Vector2(wp / 2, _safe_h() * 0.42), p_scale, p_alpha)
 
 
 func _draw_level_prompt(center: Vector2, scale: float, alpha: float) -> void:
@@ -3990,6 +4275,8 @@ func _draw_overlay() -> void:
 				_draw_changelog()
 			"lan":
 				_draw_lan()
+			"apptip":
+				_draw_apptip()
 		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		cv.modulate.a = 1.0
 	if announce_show:
@@ -4025,8 +4312,8 @@ func _draw_announce() -> void:
 	cv.draw_set_transform(center * s * (1.0 - sc) + Vector2(0, (1.0 - e) * 28 * s),
 		0.0, Vector2(sc, sc))
 	var pw := minf(660.0, wp - 56)
-	var ph := minf(300.0, hp - 32)
-	var panel := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+	var ph := minf(300.0, _safe_h() - 32)
+	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 	_shadow(panel, Color(0, 0, 0, 0.65), 26, 12)
 	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 26)
 	# 顶部金色光晕呼吸
@@ -4072,8 +4359,8 @@ func _draw_announce() -> void:
 	cv.draw_arc(P(panel.position.x + 51, iy), 21 * s, 0, TAU, 40,
 		Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
 	cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy + 8) * s),
-		"🎉", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
-	_text_left(panel.position.x + 86, iy, "一起来掼蛋 V1.0 首发", 16.5, CREAM)
+		"📶", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
+	_text_left(panel.position.x + 86, iy, "局域网联机上线，同 WiFi 建房与好友同桌", 16.5, CREAM)
 	_text(panel.position.x + pw - 40, iy, "◆", 8, GOLD)
 	_text(panel.get_center().x, panel.position.y + ph - 92,
 		"祝打牌愉快，头游常伴！", 15, GOLD_LIGHT)
@@ -4093,7 +4380,7 @@ func _draw_fx() -> void:
 	if fx_t < 0.0 or fx_t > 1.15:
 		return
 	var t := fx_t
-	var center := Vector2(wp / 2, hp * 0.38)
+	var center := Vector2(wp / 2, _safe_h() * 0.38)
 	var fade := clampf(1.0 - maxf(0.0, t - 0.72) / 0.43, 0.0, 1.0)
 	var grow := _ease_out_back(clampf(t / 0.30, 0.0, 1.0))
 	match fx_kind:
@@ -4392,10 +4679,10 @@ func _panel_header(panel: Rect2, title: String) -> void:
 	_text(cx + tw / 2 + 18, hy, "◆", 10, GOLD)
 
 func _rules_sections() -> Array:
-	return [
+	var sections := [
 		["基本玩法", "person", ["四人两副牌（108 张），对家为一队，每人 27 张。",
 			"轮流出牌，逆时针进行，下家在右手边；先出完者为头游，其后依次二游、三游、末游。",
-			"快速一局只打一副牌立即结算；完整对局从打 2 开始升级，一路打到过 A 分胜负。"]],
+			"快速开始只打一副牌立即结算；完整对局从打 2 开始升级，一路打到过 A 分胜负。"]],
 		["牌型", "stack", ["单张 / 对子 / 三张 / 三带二（三带二要整手出）。",
 			"顺子：5 张连续，A 可作最大，也可作最小（如 A 2 3 4 5）。",
 			"连对：3 对连续；钢板：2 组连续三张。",
@@ -4420,13 +4707,21 @@ func _rules_sections() -> Array:
 			"出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 15 秒，超时自动处理。",
 			"托管后由 AI 代打，点中央「取消托管」大字或右下「托管中」按钮随时接管。"]],
 	]
+	if not _is_web():
+		# 局域网联机章仅原生端显示，网页版已删除联机入口
+		sections.append(["局域网联机", "wifi", ["和朋友连同一个 WiFi，一人点「创建房间」，把页面上的房间地址（IP:端口）告诉朋友。",
+			"朋友点「局域网联机」，输入房间地址即可加入；第一次联机时记得允许「本地网络」权限。",
+			"空座位旁点「+ AI」可手动添加 AI 陪打，不想要了点「移除」；真人进房后点「准备」。",
+			"四个座位都满了，房主点「开始游戏」开打；联机固定完整对局，升级打 A。",
+			"中途掉线不用慌，会自动托管代打，重新进房就能回到自己的座位。"]])
+	return sections
 
 
 func _draw_rules() -> void:
 	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.55))
 	var pw := minf(720.0, wp - 48)
-	var ph := hp - 36
-	var panel := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+	var ph := _safe_h() - 36
+	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 22)
 	_rrect(panel, Color(0, 0, 0, 0), GOLD, 1.8, 22)
 	_panel_header(panel, "掼蛋规则")
@@ -4462,8 +4757,8 @@ func _draw_rules() -> void:
 func _draw_changelog() -> void:
 	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.62))
 	var pw := minf(680.0, wp - 56)
-	var ph := minf(248.0, hp - 32)
-	var panel := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
+	var ph := minf(340.0, _safe_h() - 32)
+	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 26)
 	_rrect(panel, Color(0, 0, 0, 0), GOLD, 2.4, 26)
 	_rrect(panel.grow(-6), Color(0, 0, 0, 0),
@@ -4483,53 +4778,960 @@ func _draw_changelog() -> void:
 	_text(panel.get_center().x, hy - 12, "更新日志", 26, GOLD_LIGHT)
 	_text(panel.get_center().x, hy + 14, "一起来掼蛋 · " + APP_VERSION, 13.5,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
-	# V1.0 条目（Hayden 定稿，一句）：金胶囊版本标题 + 条目，
-	# 排版照 iOS 日志页 versionSection/itemRow
+	# 版本条目（Hayden 定稿，每版一句）：金胶囊版本标题 + 条目，
+	# 排版照 iOS 日志页 versionSection/itemRow；新版在上、旧版保留在下
+	var sections := [
+		["V1.1", true, "📶", "局域网联机上线，同 WiFi 建房与好友同桌"],
+		["V1.0", false, "🎉", "一起来掼蛋 V1.0 首发"],
+	]
 	var sec_y := hy + 52
-	var cap_w := _text_w("V1.0", 14) + 24
-	var cap := Rect2(panel.position.x + 30, sec_y - 11, cap_w, 22)
-	_grad_rect(cap, GOLD_LIGHT, GOLD, 11)
-	_rrect(cap, Color(0, 0, 0, 0), GOLD_LIGHT, 1, 11)
-	_text(cap.get_center().x, cap.get_center().y, "V1.0", 14,
-		Color(0.35, 0.20, 0.0))
-	var cur_x := cap.position.x + cap_w + 8
-	_text_left(cur_x, sec_y, "当前版本", 12, GOLD_LIGHT)
-	var line_x := cur_x + _text_w("当前版本", 12) + 8
-	cv.draw_line(Vector2(line_x * s, sec_y * s),
-		Vector2((panel.position.x + pw - 30) * s, sec_y * s),
-		Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 1.2 * s, true)
-	# 表情单独放大绘制（彩色位图字形同字号偏小），文案一字不改
-	var item_y := sec_y + 38
-	cv.draw_string(emoji_font,
-		Vector2((panel.position.x + 30) * s, (item_y + 7) * s),
-		"🎉", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)),
-		Color.WHITE)
-	_text_left(panel.position.x + 30 + 27, item_y,
-		"一起来掼蛋 V1.0 首发", 16, CREAM)
+	for sec in sections:
+		var cap_w := _text_w(sec[0], 14) + 24
+		var cap := Rect2(panel.position.x + 30, sec_y - 11, cap_w, 22)
+		_grad_rect(cap, GOLD_LIGHT, GOLD, 11)
+		_rrect(cap, Color(0, 0, 0, 0), GOLD_LIGHT, 1, 11)
+		_text(cap.get_center().x, cap.get_center().y, sec[0], 14,
+			Color(0.35, 0.20, 0.0))
+		var cur_x := cap.position.x + cap_w + 8
+		if sec[1]:
+			_text_left(cur_x, sec_y, "当前版本", 12, GOLD_LIGHT)
+			cur_x += _text_w("当前版本", 12) + 8
+		cv.draw_line(Vector2(cur_x * s, sec_y * s),
+			Vector2((panel.position.x + pw - 30) * s, sec_y * s),
+			Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 1.2 * s, true)
+		# 表情单独放大绘制（彩色位图字形同字号偏小），文案一字不改
+		var item_y := sec_y + 38
+		cv.draw_string(emoji_font,
+			Vector2((panel.position.x + 30) * s, (item_y + 7) * s),
+			sec[2], HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)),
+			Color.WHITE)
+		_text_left(panel.position.x + 30 + 27, item_y, sec[3], 16, CREAM)
+		sec_y += 84
 	var btn_w := 58 * 2 + _text_w("关闭", 18)
 	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 18 - 46, btn_w, 46)
 	_navy_gold_btn(br, true)
 	_text(br.get_center().x, br.get_center().y, "关闭", 18,
 		Color(0.25, 0.15, 0.0))
 	_add_btn("close_overlay", br)
+
+
+func _draw_apptip() -> void:
+	# 网页版下载 App 说明面板（深蓝金边，照更新日志面板样式）
+	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.62))
+	var pw := minf(640.0, wp - 56)
+	var ph := minf(300.0, _safe_h() - 32)
+	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
+	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 26)
+	_rrect(panel, Color(0, 0, 0, 0), GOLD, 2.4, 26)
+	_rrect(panel.grow(-6), Color(0, 0, 0, 0),
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.45), 1, 20)
+	for corner in [Vector2(14, 14), Vector2(pw - 14, 14),
+			Vector2(14, ph - 14), Vector2(pw - 14, ph - 14)]:
+		_text(panel.position.x + corner.x, panel.position.y + corner.y,
+			"◆", 13, GOLD_LIGHT)
+	var title := "局域网联机请下载 App 版"
+	var tw := _text_w(title, 24)
+	cv.draw_string(emoji_font,
+		Vector2((panel.get_center().x - tw / 2 - 34) * s,
+			(panel.position.y + 46 + 9) * s),
+		"📶", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(24 * s)), Color.WHITE)
+	_text(panel.get_center().x + 14, panel.position.y + 46, title, 24, GOLD_LIGHT)
+	var lines := [
+		"网页版受浏览器限制，不能连接局域网。",
+		"App 版支持同 WiFi 创建房间、输入地址加入，与好友同桌对局。",
+		"空座位可手动添加 AI 陪打，掉线自动托管、重连回座位。",
+	]
+	var ly := panel.position.y + 92
+	for line in lines:
+		_text_left(panel.position.x + 44, ly, "◆", 9, GOLD)
+		_text_left(panel.position.x + 44 + 18, ly, line, 15.5,
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.95))
+		ly += 34
+	# 第四条：金色下划线链接，居中，点击打开 GitHub 仓库下载
+	var link := "点击这里去下载"
+	var link_w := _text_w(link, 16.5)
+	_text(panel.get_center().x, ly, link, 16.5, GOLD_LIGHT)
+	cv.draw_line(P(panel.get_center().x - link_w / 2, ly + 11),
+		P(panel.get_center().x + link_w / 2, ly + 11), GOLD_LIGHT, 1.4 * s, true)
+	_add_btn("open_github", Rect2(panel.get_center().x - link_w / 2 - 16,
+		ly - 16, link_w + 32, 34))
+	var ok_w := 58 * 2 + _text_w("知道了", 18)
+	var by := panel.position.y + ph - 18 - 46
+	var br := Rect2((wp - ok_w) / 2, by, ok_w, 46)
+	_navy_gold_btn(br, false)
+	_text(br.get_center().x, br.get_center().y, "知道了", 18, GOLD_LIGHT)
+	_add_btn("close_overlay", br)
+
+
+func _lan_sig() -> String:
+	if overlay != "lan" or lan == null:
+		return ""
+	return str([lan.state, lan.status_text, lan.error_text, lan.mode,
+		lan.my_seat, lan.my_ready, lan.in_game, lan.host_address,
+		str(lan.seats), lan.selftest_running, str(lan.selftest_lines),
+		lan.nickname])
+
+
+func _make_lan_inputs() -> void:
+	for spec in [["nick", "输入昵称"], ["ip", "主机 IP:端口"]]:
+		var le := LineEdit.new()
+		le.placeholder_text = spec[1]
+		le.max_length = 24 if spec[0] == "nick" else 32
+		le.visible = false
+		le.z_index = 100 # 盖在 overlay 绘制层之上，否则被面板遮住
+		le.add_theme_font_override("font", font)
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0, 0, 0, 0.35)
+		sb.border_color = Color(GOLD.r, GOLD.g, GOLD.b, 0.5)
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(10)
+		sb.content_margin_left = 12
+		sb.content_margin_right = 12
+		le.add_theme_stylebox_override("normal", sb)
+		le.add_theme_stylebox_override("focus", sb)
+		le.add_theme_color_override("font_color", CREAM)
+		le.add_theme_color_override("font_placeholder_color",
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.45))
+		add_child(le)
+		if spec[0] == "nick":
+			lan_nick_input = le
+			le.text = lan.nickname
+		else:
+			lan_ip_input = le
+
+
+func _lan_panel() -> Rect2:
+	return _overlay_panel_rect()
+
+
+func _layout_lan_inputs() -> void:
+	var show := overlay == "lan" and not OS.has_feature("web") \
+		and wp > hp and launch_done
+	if lan_nick_input == null:
+		return
+	lan_nick_input.visible = show
+	lan_ip_input.visible = show and lan.state == "idle"
+	if not show:
+		return
+	var panel := _lan_panel()
+	lan_nick_input.position = Vector2(panel.position.x + 86,
+		panel.position.y + 70) * s
+	lan_nick_input.size = Vector2(214, 38) * s
+	lan_nick_input.add_theme_font_size_override("font_size", int(16 * s))
+	lan_nick_input.editable = lan.state == "idle"
+	lan_ip_input.position = Vector2(panel.position.x + 356,
+		panel.position.y + 70) * s
+	lan_ip_input.size = Vector2(panel.size.x - 356 - 150, 38) * s
+	lan_ip_input.add_theme_font_size_override("font_size", int(15 * s))
+
+
+func _lan_activate(id: String) -> void:
+	if OS.has_feature("web"):
+		return
+	lan.nickname = lan_nick_input.text.strip_edges()
+	match id:
+		"lan_create":
+			lan.create_room()
+		"lan_join":
+			lan.join_manual(lan_ip_input.text)
+		"lan_ready":
+			lan.toggle_ready()
+		"lan_start":
+			if lan.can_start():
+				overlay = ""
+				overlay_closing = false
+				lan.host_start_game()
+			else:
+				lan.host_start_game() # 座位未满只提示，不开局
+		"lan_leave":
+			lan.leave_room()
+		"lan_selftest":
+			lan.run_self_test()
+		_:
+			if id.begins_with("lan_ai_add_"):
+				lan.host_add_ai(int(id.trim_prefix("lan_ai_add_")))
+			elif id.begins_with("lan_ai_remove_"):
+				lan.host_remove_ai(int(id.trim_prefix("lan_ai_remove_")))
+
+
+func _lan_btn(id: String, r: Rect2, label: String, prominent: bool,
+		disabled: bool = false, font_size: float = 16) -> void:
+	_navy_gold_btn(r, prominent and not disabled, false, disabled,
+		press_button == id and press_kind == "button" and not disabled)
+	_text(r.get_center().x, r.get_center().y, label, font_size,
+		Color(CREAM.r, CREAM.g, CREAM.b, 0.45) if disabled
+		else (Color(0.25, 0.15, 0.0) if prominent else GOLD_LIGHT))
+	if not disabled:
+		_add_btn(id, r)
+
+
+func _dashed_rrect(r: Rect2, col: Color, radius: float = 16.0) -> void:
+	# 空座位虚线框：沿圆角矩形周长分段描边
+	var pts := _rounded_pts(r.grow(-1.0), radius)
+	pts.append(pts[0])
+	var acc := 0.0
+	for i in range(pts.size() - 1):
+		var a := pts[i] / s
+		var b := pts[i + 1] / s
+		var seg := a.distance_to(b)
+		var t := 0.0
+		while t < seg:
+			var t2 := minf(seg, t + 7.0)
+			if int((acc + t) / 7.0) % 2 == 0:
+				cv.draw_line(a.lerp(b, t / maxf(seg, 0.01)) * s,
+					a.lerp(b, t2 / maxf(seg, 0.01)) * s, col, 1.6 * s, true)
+			t = t2
+		acc += seg
+
+
+func _draw_crown(c: Vector2) -> void:
+	# 房主皇冠：金色三尖冠 + 红宝石点
+	var pts := PackedVector2Array()
+	for off in [Vector2(-11, 5), Vector2(-11, -4), Vector2(-5, 1),
+			Vector2(0, -8), Vector2(5, 1), Vector2(11, -4), Vector2(11, 5)]:
+		pts.append((c + off) * s)
+	cv.draw_colored_polygon(pts, GOLD_LIGHT)
+	cv.draw_circle((c + Vector2(0, 2)) * s, 2.2 * s, CARD_RED)
+
+
+func _draw_lan_seat_card(seat: int, cr: Rect2) -> void:
+	var info: Dictionary = lan.seats[seat] if seat < lan.seats.size() else {}
+	var kind := str(info.get("kind",
+		"human" if bool(info.get("human", false)) else "empty"))
+	var is_me: bool = seat == lan.my_seat and lan.state != "idle"
+	_shadow(cr, Color(0, 0, 0, 0.55), 16, 5)
+	if kind == "empty":
+		_rrect(cr, Color(0.02, 0.05, 0.12, 0.55), Color(0, 0, 0, 0), 0, 16)
+		_dashed_rrect(cr, Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 16)
+	else:
+		_grad_rect(cr, Color(NAVY_LIGHT.r, NAVY_LIGHT.g, NAVY_LIGHT.b, 0.96),
+			Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, 0.97), 16)
+		_rrect(cr, Color(0, 0, 0, 0),
+			GOLD_LIGHT if is_me else GOLD, 2.0 if is_me else 1.4, 16)
+		_rrect(cr.grow(-3.5), Color(0, 0, 0, 0),
+			Color(GOLD.r, GOLD.g, GOLD.b, 0.35), 0.8, 13)
+	var ac := Vector2(cr.position.x + 32, cr.position.y + 36)
+	if kind != "empty":
+		var akey := _avatar_key_from_net(str(info.get("avatar", "")))
+		var tex: Texture2D = tex_avatar_options.get(akey,
+			tex_avatar_options.get("male1"))
+		cv.draw_circle(ac * s, 23 * s, GOLD_LIGHT)
+		if tex != null:
+			cv.draw_texture_rect(tex,
+				Rect2((ac - Vector2(22, 22)) * s, Vector2(44, 44) * s), false)
+		cv.draw_arc(ac * s, 23 * s, 0, TAU, 48, GOLD_LIGHT, 2.0 * s, true)
+		if seat == 0:
+			_draw_crown(ac + Vector2(0, -27))
+	else:
+		# 虚线圆 + 大加号
+		for i in 24:
+			if i % 2 == 0:
+				cv.draw_arc(ac * s, 22 * s, TAU * i / 24.0,
+					TAU * (i + 1) / 24.0, 6,
+					Color(GOLD.r, GOLD.g, GOLD.b, 0.6), 1.6 * s, true)
+		_text(ac.x, ac.y - 1, "+", 30, GOLD_LIGHT)
+	var nick := str(info.get("nickname", ""))
+	_text_left(cr.position.x + 64, cr.position.y + 25,
+		nick if kind != "empty" and nick != "" else "空座位", 16,
+		CREAM if kind != "empty" else Color(CREAM.r, CREAM.g, CREAM.b, 0.7))
+	var sub := "房主" if seat == 0 and kind == "human" else (
+		"AI 电脑" if kind == "ai" else (
+		"等待加入" if kind == "empty" else
+		("已准备" if bool(info.get("ready", false)) else "未准备")))
+	if kind == "human" and not bool(info.get("online", true)):
+		sub = "掉线托管"
+	_text_left(cr.position.x + 64, cr.position.y + 48, sub, 12.5,
+		GOLD_LIGHT if kind != "empty" else Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
+	# 准备状态绿色徽章
+	if kind != "empty" and bool(info.get("ready", false)):
+		var bw := _text_w("已准备", 11) + 18
+		var br2 := Rect2(cr.position.x + cr.size.x - bw - 8,
+			cr.position.y + 7, bw, 20)
+		_rrect(br2, Color(0.13, 0.55, 0.28, 0.95), Color(0.45, 0.95, 0.55), 1, 10)
+		cv.draw_circle(Vector2(br2.position.x + 10, br2.get_center().y) * s,
+			3.2 * s, Color(0.65, 1.0, 0.72))
+		_text(br2.get_center().x + 5, br2.get_center().y, "已准备", 11, Color.WHITE)
+	# 房主添加/移除 AI 按钮（座位卡右侧，醒目金边）；客人只看状态
+	if lan.state == "hosting" and not lan.in_game and seat > 0:
+		var br := Rect2(cr.position.x + cr.size.x - 66,
+			cr.position.y + cr.size.y - 38, 58, 30)
+		if kind == "empty":
+			_lan_btn("lan_ai_add_%d" % seat, br, "+ AI", true, false, 14)
+		elif kind == "ai":
+			_lan_btn("lan_ai_remove_%d" % seat, br, "移除", false, false, 13)
 
 
 func _draw_lan() -> void:
-	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.55))
-	var pw := minf(560.0, wp - 56)
-	var ph := 250.0
-	var panel := Rect2((wp - pw) / 2, (hp - ph) / 2, pw, ph)
-	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 22)
-	_rrect(panel, Color(0, 0, 0, 0), GOLD, 1.8, 22)
-	_panel_header(panel, "局域网联机")
-	_text(panel.get_center().x, panel.position.y + 110,
-		"局域网联机即将推出", 17, GOLD_LIGHT)
-	_text(panel.get_center().x, panel.position.y + 142,
-		"同 WiFi 建房 · AI 补位 · 与好友同桌对局", 13.5,
+	var panel := _lan_panel()
+	_shadow(panel, Color(0, 0, 0, 0.65), 24, 12)
+	# 背景：当前牌桌背景打底 + 深蓝罩层，与游戏同主题
+	if tex_bgs.has(set_bg) and tex_bgs[set_bg] != null:
+		_draw_tex_fill(tex_bgs[set_bg], panel, 0.85, 24)
+	_grad_rect(panel, Color(NAVY_LIGHT.r, NAVY_LIGHT.g, NAVY_LIGHT.b, 0.78),
+		Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, 0.92), 24)
+	_rrect(panel, Color(0, 0, 0, 0), GOLD, 2.0, 24)
+	_rrect(panel.grow(-4), Color(0, 0, 0, 0),
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.35), 0.9, 20)
+	var x := panel.position.x + 26
+	# 标题金字 + 装饰菱形
+	_text_left(x, panel.position.y + 34, "◆ 局域网联机 ◆", 27, GOLD_LIGHT)
+	_text_left(x, panel.position.y + 58,
+		"同一 WiFi 建房 · 手动输 IP 加入 · 空座位可添加 AI，满 4 座开始",
+		12.5, Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
+	var close_r := Rect2(panel.position.x + panel.size.x - 54,
+		panel.position.y + 16, 38, 38)
+	_navy_gold_btn(close_r, false)
+	_text(close_r.get_center().x, close_r.get_center().y, "✕", 17, GOLD_LIGHT)
+	_add_btn("close_overlay", close_r)
+	if OS.has_feature("web"):
+		_text(panel.get_center().x, panel.position.y + 190,
+			"局域网联机请安装 App", 22, GOLD_LIGHT)
+		_text(panel.get_center().x, panel.position.y + 224,
+			"网页版受浏览器限制不能连局域网，iOS / 安卓 App 版可同 WiFi 建房对局",
+			13.5, Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
+		return
+	# 昵称行 + 房间地址/加入行（输入框为 LineEdit 覆盖层；联机固定完整对局，无模式切换）
+	_text_left(x, panel.position.y + 89, "昵称", 15, GOLD_LIGHT)
+	if lan.state == "hosting":
+		_text_left(panel.position.x + 330, panel.position.y + 89,
+			"房间 " + lan.host_address, 15, GOLD_LIGHT)
+	elif lan.state == "idle":
+		_lan_btn("lan_join", Rect2(panel.position.x + panel.size.x - 26 - 104,
+			panel.position.y + 70, 104, 38), "加入房间", false)
+	else:
+		_text_left(panel.position.x + 330, panel.position.y + 89,
+			"正在连接房间…" if lan.state == "connecting"
+			else "已加入房间 · 等待房主开始",
+			14, Color(CREAM.r, CREAM.g, CREAM.b, 0.9))
+	# 围桌布局：椭圆牌桌 + 上下左右四座位（对家上、右家右、左家左、房主下）
+	var cx := panel.get_center().x
+	var cy := panel.position.y + 226
+	# 桌影与椭圆桌（多层金边）
+	for layer in 3:
+		var rr := Vector2(262 - layer * 7, 92 - layer * 4)
+		var pts := PackedVector2Array()
+		for i in 64:
+			var a := TAU * i / 64.0
+			pts.append(Vector2(cx + cos(a) * rr.x, cy + 4 + sin(a) * rr.y) * s)
+		cv.draw_colored_polygon(pts,
+			Color(0, 0, 0, 0.35) if layer == 0 else
+			(Color(GOLD.r, GOLD.g, GOLD.b, 0.5) if layer == 1
+			else Color(0.03, 0.14, 0.20, 0.92)))
+	var ring := PackedVector2Array()
+	for i in 65:
+		var a := TAU * i / 64.0
+		ring.append(Vector2(cx + cos(a) * 238, cy + 4 + sin(a) * 80) * s)
+	cv.draw_polyline(ring, Color(GOLD.r, GOLD.g, GOLD.b, 0.45), 1.4 * s, true)
+	_text(cx, cy - 12, "掼 蛋", 30, Color(GOLD.r, GOLD.g, GOLD.b, 0.55))
+	var center_note := ""
+	if lan.state == "hosting":
+		center_note = lan.host_address
+		if lan.host_candidates.size() > 1:
+			center_note += "（" + "、".join(lan.host_candidates.slice(1)) + "）"
+	elif lan.state == "idle":
+		center_note = "创建房间或输入 IP 加入"
+	elif lan.state == "connecting":
+		center_note = "正在连接…"
+	else:
+		center_note = "等待房主开始"
+	_text(cx, cy + 18, center_note, 13,
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
-	var btn_w := 58 * 2 + _text_w("关闭", 18)
-	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 18 - 46, btn_w, 46)
-	_navy_gold_btn(br, true)
-	_text(br.get_center().x, br.get_center().y, "关闭", 18,
-		Color(0.25, 0.15, 0.0))
-	_add_btn("close_overlay", br)
+	var card := Vector2(196, 74)
+	var seat_rects := {
+		0: Rect2(cx - card.x / 2, panel.position.y + 262, card.x, card.y),
+		1: Rect2(panel.position.x + panel.size.x - 22 - card.x,
+			cy - card.y / 2, card.x, card.y),
+		2: Rect2(cx - card.x / 2, panel.position.y + 116, card.x, card.y),
+		3: Rect2(panel.position.x + 22, cy - card.y / 2, card.x, card.y),
+	}
+	for seat in [2, 3, 1, 0]:
+		_draw_lan_seat_card(seat, seat_rects[seat])
+	# 底部操作行
+	var by := panel.position.y + panel.size.y - 78
+	if lan.state == "idle":
+		_lan_btn("lan_create", Rect2(cx - 230, by, 210, 44), "创建房间", true)
+		if not lan.selftest_running:
+			_lan_btn("lan_selftest", Rect2(cx + 20, by, 210, 44),
+				"联机自测", false)
+	elif lan.state == "hosting" and not lan.in_game:
+		var missing: int = lan.empty_count()
+		_lan_btn("lan_start", Rect2(cx - 250, by, 240, 44),
+			"开始游戏" if missing == 0 else "开始游戏（还差 %d 座）" % missing,
+			true, missing > 0)
+		_lan_btn("lan_leave", Rect2(cx + 10, by, 170, 44), "解散房间", false)
+		if missing > 0:
+			_text_left(cx + 196, by + 22, "座位满了才能开始", 13,
+				Color(CREAM.r, CREAM.g, CREAM.b, 0.8))
+	elif lan.state == "guest" and not lan.in_game:
+		_lan_btn("lan_ready", Rect2(cx - 250, by, 240, 44),
+			"取消准备" if lan.my_ready else "准备", true)
+		_lan_btn("lan_leave", Rect2(cx + 10, by, 170, 44), "离开房间", false)
+	elif lan.in_game:
+		_text(cx, by + 22, "对局进行中，关闭大厅回牌桌", 14, GOLD_LIGHT)
+	# 状态/错误/自测日志（底部一行，不压按钮）
+	var ty := panel.position.y + panel.size.y - 20
+	if lan.error_text != "":
+		_text(cx, ty, lan.error_text, 13, Color(1.0, 0.6, 0.5))
+	elif not lan.selftest_lines.is_empty():
+		_text(cx, ty, str(lan.selftest_lines.back()), 12.5,
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.9))
+	elif lan.status_text != "":
+		_text(cx, ty, lan.status_text, 13,
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.9))
+	elif lan.state == "idle":
+		_text(cx, ty, "首次联机请允许「本地网络」权限；误拒后到系统设置开启再重进",
+			12, Color(CREAM.r, CREAM.g, CREAM.b, 0.65))
+
+
+# ---------------- 局域网联机（房主权威 / 客人镜像） ----------------
+
+func _selftest_fast_active() -> bool:
+	return net_selftest_fast and lan != null and lan.selftest_running
+
+
+func _apply_avatar_keys() -> void:
+	tex_avatars = []
+	for k in avatar_keys:
+		tex_avatars.append(tex_avatar_options.get(k,
+			tex_avatar_options["male1"]))
+
+
+static func _avatar_key_from_net(name: String) -> String:
+	match name:
+		"AvatarSelf": return "self"
+		"AvatarMale1": return "male1"
+		"AvatarMale2": return "male2"
+		"AvatarMale3": return "male3"
+		"AvatarMale4": return "male4"
+		"AvatarFemale1": return "female1"
+		"AvatarFemale2": return "female2"
+		"AvatarFemale3": return "female3"
+		"AvatarFemale4": return "female4"
+		_: return "male1"
+
+
+static func _avatar_net_name(key: String) -> String:
+	match key:
+		"self": return "AvatarSelf"
+		"male1": return "AvatarMale1"
+		"male2": return "AvatarMale2"
+		"male3": return "AvatarMale3"
+		"male4": return "AvatarMale4"
+		"female1": return "AvatarFemale1"
+		"female2": return "AvatarFemale2"
+		"female3": return "AvatarFemale3"
+		"female4": return "AvatarFemale4"
+		_: return "AvatarMale1"
+
+
+func _net_reset() -> void:
+	net_selftest_fast = false
+	pending_guest_snapshot = {}
+	net_role = "none"
+	net_human_seats = []
+	net_trustee_seats = []
+	net_my_seat = 0
+	last_net_event = {}
+	recent_net_voices = []
+	guest_last_event_seq = 0
+	guest_last_voice_seq = 0
+	guest_deal_seq = -1
+	settlement_info = {}
+
+
+func _net_broadcast() -> void:
+	if net_role == "host" and lan != null:
+		lan.broadcast_snapshot()
+
+
+func _net_lobby_changed() -> void:
+	overlay_sig = ""
+
+
+func _net_host_start(m: String, human_names: Dictionary,
+		human_avatars: Dictionary, selftest: bool,
+		ai_names: Dictionary = {}, ai_avatars: Dictionary = {}) -> void:
+	net_selftest_fast = selftest
+	pending_guest_snapshot = {}
+	net_role = "host"
+	net_human_seats = []
+	for seat in human_names:
+		net_human_seats.append(int(seat))
+	net_human_seats.sort()
+	net_trustee_seats = []
+	net_my_seat = 0
+	mode = m
+	team_level_idx = [0, 0]
+	round_level = 2
+	last_finish = []
+	match_over = false
+	trustee = false
+	# AI 座位名字/头像随机，真人座位用昵称/头像
+	var male_pool := ["male1", "male2", "male3", "male4"]
+	male_pool.shuffle()
+	var female_pool := ["female1", "female2", "female3", "female4"]
+	female_pool.shuffle()
+	for seat in 4:
+		if human_names.has(seat):
+			names[seat] = str(human_names[seat])
+			avatar_keys[seat] = _avatar_key_from_net(
+				str(human_avatars.get(seat, "AvatarSelf" if seat == 0
+					else "AvatarMale1")))
+		elif seat > 0:
+			# 大厅里手动添加的 AI 沿用其名字/头像；无则随机（兼容旧流程）
+			if ai_names.has(seat) and str(ai_names[seat]) != "":
+				names[seat] = str(ai_names[seat])
+			else:
+				var pool: Array = NAME_POOLS[seat]
+				var choices := pool.filter(func(n): return n != names[seat])
+				names[seat] = choices[rng.randi_range(0, choices.size() - 1)] \
+					if not choices.is_empty() else pool[0]
+			if ai_avatars.has(seat) and str(ai_avatars[seat]) != "":
+				avatar_keys[seat] = _avatar_key_from_net(
+					str(ai_avatars[seat]))
+				male_pool.erase(avatar_keys[seat])
+				female_pool.erase(avatar_keys[seat])
+			else:
+				avatar_keys[seat] = male_pool.pop_back() if seat in [1, 2] \
+					else female_pool.pop_back()
+	_apply_avatar_keys()
+	if sound:
+		sound.set_voice_speakers([0, 1, 2, 3])
+		sound.set_bgm(set_bgm)
+	state = "table"
+	overlay = ""
+	_start_round(true)
+
+
+func _net_selftest_host_trustee() -> void:
+	# 自测房主托管 AI 代打 seat0（发牌中先置位，开打后 _begin_turn 调度）
+	trustee = true
+	if phase in ["my", "ai"] and current_seat == 0:
+		phase = "ai"
+		_schedule_ai(0)
+
+
+func _net_selftest_done() -> void:
+	net_selftest_fast = false
+	trustee = false
+	_net_reset()
+	_go_home()
+	overlay = "lan"
+	overlay_t = 1.0
+	overlay_closing = false
+
+
+func _net_remote_play(seat: int, card_ids: Array) -> String:
+	if net_role != "host" or phase not in ["my", "ai"]:
+		return "现在不能出牌"
+	if current_seat != seat:
+		return "还没轮到你"
+	var hand_ids := {}
+	for c in hands[seat]:
+		hand_ids[int(c.get("id", -1))] = c
+	var seen := {}
+	var cards: Array = []
+	for id in card_ids:
+		var cid := int(id)
+		if not hand_ids.has(cid) or seen.has(cid):
+			return "手牌数据不对"
+		seen[cid] = true
+		cards.append(hand_ids[cid])
+	if cards.is_empty():
+		return "手牌数据不对"
+	var info := Guandan.classify(cards, round_level)
+	if not bool(info.get("valid", false)):
+		return "这不是合法牌型"
+	if not last_play.is_empty() and int(last_play["seat"]) != seat \
+			and not Guandan.can_beat(cards, last_play["info"], round_level):
+		return "管不住上家的" + str(last_play["info"]["name"])
+	_do_play(seat, cards)
+	return ""
+
+
+func _net_remote_pass(seat: int) -> String:
+	if net_role != "host" or phase not in ["my", "ai"]:
+		return "现在不能不出"
+	if current_seat != seat:
+		return "还没轮到你"
+	if last_play.is_empty() or int(last_play["seat"]) == seat:
+		return "这一轮由你先出，不能不出"
+	_do_pass(seat)
+	return ""
+
+
+func _net_set_trustee(seat: int, on: bool) -> void:
+	if net_role != "host":
+		return
+	if on:
+		if not net_trustee_seats.has(seat):
+			net_trustee_seats.append(seat)
+		if phase in ["my", "ai"] and current_seat == seat:
+			phase = "ai"
+			_schedule_ai(seat)
+	else:
+		net_trustee_seats.erase(seat)
+		if phase in ["my", "ai"] and current_seat == seat:
+			ai_thinking_seat = -1
+			ai_has_pending = false
+			countdown = 15.0
+			turn_seq += 1
+	_net_broadcast()
+
+
+func _net_seat_disconnected(seat: int) -> void:
+	if net_role != "host":
+		return
+	if not net_trustee_seats.has(seat):
+		net_trustee_seats.append(seat)
+	broadcast = names[seat] + " 掉线，AI 托管继续"
+	if phase in ["my", "ai"] and current_seat == seat:
+		phase = "ai"
+		_schedule_ai(seat)
+	_net_broadcast()
+
+
+func _net_seat_reconnected(seat: int) -> void:
+	if net_role != "host":
+		return
+	net_trustee_seats.erase(seat)
+	broadcast = names[seat] + " 已重连"
+	if phase in ["my", "ai"] and current_seat == seat:
+		ai_thinking_seat = -1
+		ai_has_pending = false
+		countdown = 15.0
+		turn_seq += 1
+	_net_broadcast()
+
+
+func _net_make_snapshot(seat: int, online_seats: Array) -> Dictionary:
+	var partner := (seat + 2) % 4
+	var partner_ids: Array = []
+	if finished.has(seat) and not finished.has(partner):
+		for c in hands[partner]:
+			partner_ids.append(int(c.get("id", -1)))
+	var phase_text := "playing"
+	match phase:
+		"dealing": phase_text = "dealing"
+		"tribute": phase_text = "tribute"
+		"settlement", "settling": phase_text = "settlement"
+		_: phase_text = "playing"
+	var bubble_dict := {}
+	for s in bubble:
+		bubble_dict[str(int(s))] = bubble[s]
+	var table_plays: Array = []
+	for s in played:
+		var ids: Array = []
+		for c in played[s]:
+			ids.append(int(c.get("id", -1)))
+		table_plays.append({"seat": int(s), "cardIds": ids})
+	var hand_ids: Array = []
+	for c in hands[seat]:
+		hand_ids.append(int(c.get("id", -1)))
+	var counts_arr: Array = []
+	for h in hands:
+		counts_arr.append(h.size())
+	var avatars: Array = []
+	for k in avatar_keys:
+		avatars.append(_avatar_net_name(k))
+	var snap := {
+		"phase": phase_text, "mode": mode, "yourSeat": seat,
+		"handIds": hand_ids, "partnerHandIds": partner_ids,
+		"counts": counts_arr, "names": names.duplicate(),
+		"avatars": avatars,
+		"humanSeats": net_human_seats.duplicate(),
+		"trusteeSeats": net_trustee_seats.duplicate(),
+		"onlineSeats": online_seats,
+		"currentSeat": current_seat, "firstMarkSeat": first_mark_seat,
+		"aiThinkingSeat": ai_thinking_seat,
+		"lastPlaySeat": int(last_play.get("seat", -1)),
+		"lastPlayIds": [],
+		"tablePlays": table_plays,
+		"finished": finished.duplicate(),
+		"roundLevel": round_level,
+		"teamLevelIdx": team_level_idx.duplicate(),
+		"countdown": int(ceil(countdown)),
+		"message": broadcast, "tributeNote": tribute_note,
+		"bubble": bubble_dict,
+		"matchOver": match_over,
+		"voices": recent_net_voices.duplicate(),
+		"dealSeq": deal_seq_counter,
+	}
+	if not last_play.is_empty():
+		var lids: Array = []
+		for c in last_play["cards"]:
+			lids.append(int(c.get("id", -1)))
+		snap["lastPlayIds"] = lids
+	if not settlement_info.is_empty():
+		snap["settlement"] = settlement_info
+	if not last_net_event.is_empty():
+		snap["event"] = last_net_event
+	return snap
+
+
+func _net_room_ended(text: String) -> void:
+	_net_reset()
+	_go_home()
+	broadcast = text
+
+
+func _net_apply_snapshot(snap: Dictionary, bypass_deal_hold := false) -> void:
+	if not bypass_deal_hold:
+		var elapsed := float(Time.get_ticks_msec()
+			- guest_deal_started_msec) / 1000.0
+		var local_deal_running := phase == "dealing" \
+			and int(snap.get("dealSeq", -1)) == guest_deal_seq \
+			and elapsed < DEAL_TOTAL - 0.02
+		if local_deal_running and str(snap.get("phase", "")) != "dealing":
+			pending_guest_snapshot = snap
+			return
+		if int(snap.get("dealSeq", -1)) != guest_deal_seq \
+				and str(snap.get("phase", "")) != "dealing":
+			var fresh := (snap.get("finished", []) as Array).is_empty() \
+				and (snap.get("handIds", []) as Array).size() >= 21
+			for c in snap.get("counts", []):
+				if int(c) < 21:
+					fresh = false
+			if fresh:
+				var dealing_snap := snap.duplicate(true)
+				dealing_snap["phase"] = "dealing"
+				dealing_snap["tablePlays"] = []
+				dealing_snap["lastPlaySeat"] = -1
+				dealing_snap["lastPlayIds"] = []
+				dealing_snap.erase("event")
+				dealing_snap["voices"] = []
+				dealing_snap.erase("settlement")
+				dealing_snap["aiThinkingSeat"] = -1
+				dealing_snap["countdown"] = 15
+				dealing_snap["message"] = "发牌中…"
+				_net_apply_snapshot(dealing_snap, true)
+				pending_guest_snapshot = snap
+				return
+		if str(snap.get("phase", "")) == "dealing":
+			pending_guest_snapshot = {}
+	net_role = "guest"
+	var r := int(snap.get("yourSeat", 0))
+	net_my_seat = r
+	var rot := func(seat: int) -> int:
+		return -1 if seat < 0 else (seat - r + 4) % 4
+	var by_id: Dictionary = {}
+	for c in Guandan.make_deck():
+		by_id[int(c["id"])] = c
+	var cards_of := func(ids: Array) -> Array:
+		var out: Array = []
+		for id in ids:
+			if by_id.has(int(id)):
+				out.append(by_id[int(id)])
+		return out
+	mode = str(snap.get("mode", "full"))
+	round_level = int(snap.get("roundLevel", 2))
+	var tli: Array = snap.get("teamLevelIdx", [0, 0])
+	if tli.size() == 2:
+		team_level_idx = [int(tli[r % 2]), int(tli[1 - r % 2])]
+	var snap_names: Array = snap.get("names", names)
+	var snap_avatars: Array = snap.get("avatars", [])
+	for local in 4:
+		names[local] = str(snap_names[(r + local) % 4]) \
+			if snap_names.size() == 4 else names[local]
+		avatar_keys[local] = _avatar_key_from_net(
+			str(snap_avatars[(r + local) % 4])) \
+			if snap_avatars.size() == 4 else avatar_keys[local]
+	avatar_keys[0] = "self"
+	_apply_avatar_keys()
+	net_human_seats = []
+	for s in snap.get("humanSeats", []):
+		net_human_seats.append(rot.call(int(s)))
+	match_over = bool(snap.get("matchOver", false))
+	broadcast = str(snap.get("message", ""))
+	tribute_note = str(snap.get("tributeNote", ""))
+	finished = []
+	for s in snap.get("finished", []):
+		finished.append(rot.call(int(s)))
+	current_seat = rot.call(int(snap.get("currentSeat", 0)))
+	first_mark_seat = rot.call(int(snap.get("firstMarkSeat", -1)))
+	ai_thinking_seat = rot.call(int(snap.get("aiThinkingSeat", -1)))
+	countdown = float(int(snap.get("countdown", 15)))
+	# 手牌镜像
+	var my_hand: Array = cards_of.call(snap.get("handIds", []))
+	var old_ids := {}
+	for c in hands[0]:
+		old_ids[int(c.get("id", -1))] = true
+	var hand_changed := old_ids.size() != my_hand.size()
+	if not hand_changed:
+		for c in my_hand:
+			if not old_ids.has(int(c.get("id", -2))):
+				hand_changed = true
+	var snap_counts: Array = snap.get("counts", [0, 0, 0, 0])
+	var new_hands: Array = [[], [], [], []]
+	for local in 4:
+		var host_seat := (r + local) % 4
+		var count := int(snap_counts[host_seat]) \
+			if snap_counts.size() == 4 else 0
+		if local == 0:
+			new_hands[0] = my_hand
+		elif local == 2 and not (snap.get("partnerHandIds", []) as Array).is_empty():
+			new_hands[2] = cards_of.call(snap["partnerHandIds"])
+		else:
+			var placeholders: Array = []
+			for i in count:
+				placeholders.append({"rank": "2", "suit": "♠",
+					"id": -1000 - local * 100 - i})
+			new_hands[local] = placeholders
+	hands = new_hands
+	if hand_changed:
+		var keep_sel := {}
+		for i in hand.size():
+			if i < selected.size() and selected[i]:
+				keep_sel[int(hand[i].get("id", -1))] = true
+		if grouped:
+			grouped_groups = Guandan.group_hand(hands[0], round_level)
+			var flat: Array = []
+			for g in grouped_groups:
+				flat.append_array(g["cards"])
+			hands[0] = flat
+		else:
+			hands[0] = Guandan.sort_hand(hands[0], round_level)
+		hand = hands[0]
+		selected.clear()
+		for c in hand:
+			selected.append(keep_sel.has(int(c.get("id", -2))))
+	else:
+		hand = hands[0]
+	counts = [hands[0].size(), hands[1].size(), hands[2].size(),
+		hands[3].size()]
+	# 桌面出牌
+	played.clear()
+	pass_flag.clear()
+	combo_name.clear()
+	for tp in snap.get("tablePlays", []):
+		var local: int = rot.call(int(tp.get("seat", 0)))
+		var cs: Array = cards_of.call(tp.get("cardIds", []))
+		played[local] = cs
+		pass_flag[local] = cs.is_empty()
+		combo_name[local] = str(Guandan.classify(cs, round_level)["name"]) \
+			if not cs.is_empty() else ""
+	if int(snap.get("lastPlaySeat", -1)) >= 0 \
+			and not (snap.get("lastPlayIds", []) as Array).is_empty():
+		var cs: Array = cards_of.call(snap["lastPlayIds"])
+		last_play = {"seat": rot.call(int(snap["lastPlaySeat"])),
+			"cards": cs, "info": Guandan.classify(cs, round_level)}
+	else:
+		last_play = {}
+	# 阶段与发牌动画
+	var snap_phase := str(snap.get("phase", "playing"))
+	if int(snap.get("dealSeq", -1)) != guest_deal_seq:
+		guest_deal_seq = int(snap.get("dealSeq", -1))
+		grouped = false
+		grouped_groups = []
+		selected.clear()
+		for i in hand.size():
+			selected.append(false)
+		trustee = false
+		guest_alarm_seats.clear()
+		alarm_seats.clear()
+		deal_t = 0.0
+		deal_prev_t = 0.0
+		guest_deal_started_msec = Time.get_ticks_msec()
+		hint_step = 0
+		fx_t = -1.0
+		particles.clear()
+	match snap_phase:
+		"dealing":
+			phase = "dealing"
+		"tribute":
+			if phase != "tribute":
+				tribute_t = 1.6
+			phase = "tribute"
+		"settlement":
+			phase = "settlement"
+		_:
+			phase = "my" if current_seat == 0 and not trustee else "ai"
+	trustee = (snap.get("trusteeSeats", []) as Array).has(r)
+	if snap_phase == "playing":
+		phase = "my" if current_seat == 0 and not trustee else "ai"
+	state = "table"
+	overlay = ""
+	# 结算文案按客人视角
+	if snap.has("settlement"):
+		settlement_info = snap["settlement"]
+		_guest_settlement_strings(settlement_info, r)
+	# 气泡
+	var snap_bubble: Dictionary = snap.get("bubble", {})
+	for key in snap_bubble:
+		var local: int = rot.call(int(key))
+		if str(bubble.get(local, "")) != str(snap_bubble[key]):
+			_set_bubble(local, str(snap_bubble[key]))
+	# 语音去重
+	var voices: Array = snap.get("voices", []).duplicate()
+	voices.sort_custom(func(a, b): return int(a["seq"]) < int(b["seq"]))
+	for v in voices:
+		if int(v.get("seq", 0)) > guest_last_voice_seq:
+			guest_last_voice_seq = int(v["seq"])
+			if sound:
+				sound.speak(rot.call(int(v.get("seat", 0))),
+					str(v.get("key", "")))
+	# 出牌事件音效/特效去重
+	var ev: Dictionary = snap.get("event", {})
+	if not ev.is_empty() and int(ev.get("seq", 0)) > guest_last_event_seq:
+		guest_last_event_seq = int(ev["seq"])
+		var local: int = rot.call(int(ev.get("seat", 0)))
+		if str(ev.get("kind", "")) == "play":
+			var cs: Array = cards_of.call(ev.get("cardIds", []))
+			if sound:
+				sound.play_cards()
+			var info := Guandan.classify(cs, round_level)
+			if bool(info.get("valid", false)):
+				if info["type"] in ["bomb", "jokerBomb"] and sound:
+					sound.bomb(cs.size())
+					if set_vib:
+						sound.haptic(60)
+				_show_fx(info, cs, local)
+		else:
+			if sound:
+				sound.pass_sound()
+	# 剩 10 张警报
+	if snap_phase == "playing":
+		for local in 4:
+			if hands[local].size() == 10 \
+					and not guest_alarm_seats.has(local):
+				guest_alarm_seats[local] = true
+				if sound:
+					sound.alarm()
+		turn_seq += 1
+		no_beat = false
+		if current_seat == 0 and not trustee:
+			_check_no_beat()
+	bg_sig = ""
+
+
+func _guest_settlement_strings(info: Dictionary, r: int) -> void:
+	var win := int(info.get("winTeam", 0)) == r % 2
+	var rank_names := ["头游", "二游", "三游", "末游"]
+	var rank_line := ""
+	var fin: Array = info.get("finished", [])
+	for i in fin.size():
+		var local := (int(fin[i]) - r + 4) % 4
+		rank_line += rank_names[i] + " " + names[local] \
+			+ ("（我方）" if local % 2 == 0 else "（对方）")
+		if i < 3:
+			rank_line += " · "
+	var mult := mini(32, int(pow(2.0, float(int(info.get("bombCount", 0))))))
+	if bool(info.get("matchWin", false)):
+		settlement_title = "🏆 " + ("我方" if win else "对方") + " 赢下整场！"
+		settlement_text = "打 A 成功，全场结束。点击下一局重新从打 2 开始。"
+	else:
+		settlement_title = "我方获胜" if win else "对方获胜"
+		settlement_text = ("我方" if win else "对方") + "头游，队友第 " \
+			+ str(int(info.get("partnerRank", 4))) + " 名，升 " \
+			+ str(int(info.get("up", 0))) + " 级。下一局打 " \
+			+ Guandan.rank_text(int(info.get("roundLevelAfter", 2))) + "。"
+	settlement_text += " 本局倍数 ×" + str(mult) + "（炸弹 " \
+		+ str(int(info.get("bombCount", 0))) + " 个）。\n" + rank_line
+	if mode == "quick":
+		var first_local := (int(fin[0]) - r + 4) % 4 if not fin.is_empty() else 0
+		settlement_text = "快速开始结果：" + ("我方获胜" if win else "对方获胜") \
+			+ " · 头游 " + names[first_local] + " · " \
+			+ ("我方" if win else "对方") + "升 " \
+			+ str(int(info.get("up", 0))) \
+			+ " 级。快速开始到此结束，点下面按钮回首页看结果。\n" + rank_line
+	broadcast = settlement_title

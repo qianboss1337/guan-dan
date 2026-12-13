@@ -167,8 +167,8 @@ func run() -> void:
 	check("BGM.mp3 可加载为 AudioStreamMP3", bgm is AudioStreamMP3
 			and (bgm as AudioStreamMP3).get_length() > 10.0)
 	var avatar: Resource = load("res://assets/avatar_female2.png")
-	check("avatar_female2.png 为 160x160 纹理", avatar is Texture2D
-			and (avatar as Texture2D).get_size() == Vector2(160, 160))
+	check("avatar_female2.png 为 256x256 纹理", avatar is Texture2D
+			and (avatar as Texture2D).get_size() == Vector2(256, 256))
 
 	print("TEST_SOUND_DONE fails=", fails)
 	quit(1 if fails > 0 else 0)

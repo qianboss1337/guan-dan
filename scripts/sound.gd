@@ -6,7 +6,7 @@ extends Node
 ## 用法（main.gd 集成时）：
 ##   var sound := GuandanSound.new()
 ##   sound.setup(self)                 # 挂到主节点下并开始分帧预热音效
-##   # 首次用户手势（点按/触摸）时：sound.start_bgm()
+##   # 原生端 setup 后 BGM 自动播放；Web 端首次手势时 sound.start_bgm()
 ##   # 设置开关：sound.set_bgm(on) / sound.set_sfx(on) / sound.set_vib(on)
 ##   # 开新对局分配头像后：sound.set_voice_speakers([0, 1, 2, 3])
 ##   # 出牌等：sound.play_cards() / sound.bomb(6) / sound.speak(seat, "zha6")
@@ -52,7 +52,7 @@ var bgm_on := true
 var vib_on := true
 
 var _speakers: Array[int] = [0, 1, 2, 3] ## 座位→说话人组下标
-var _gesture_unlocked := false ## 浏览器自动播放策略：手势前不播 BGM
+var _gesture_unlocked := false ## 仅 Web 自动播放策略：手势前不播 BGM；原生端 setup 即解锁
 var _bgm_player: AudioStreamPlayer
 var _bgm_stream: AudioStreamMP3
 var _bgm_load_requested := false
@@ -101,6 +101,14 @@ func setup(parent: Node) -> GuandanSound:
 			"bomb9", "bomb_noise9", "bomb10", "bomb_noise10",
 		])
 	set_process(true)
+	if not OS.has_feature("web"):
+		# 原生端无手势解锁限制：进首页自动播放 BGM 并预加载语音。
+		# iOS 音频会话类别在 project.godot 设为 Playback(3)
+		# （audio/general/ios/session_category，Godot 默认 Ambient
+		# 会被静音开关静音），静音开关下仍出声，与正式版一致。
+		_gesture_unlocked = true
+		_maybe_start_bgm()
+		preload_voice()
 	return self
 
 
@@ -113,6 +121,7 @@ func _ensure_players() -> void:
 		_bgm_player = AudioStreamPlayer.new()
 		_bgm_player.name = "BGMPlayer"
 		_bgm_player.volume_db = linear_to_db(0.40) ## iOS BGM 音量 0.40
+		_bgm_player.autoplay = false # 流加载完成后由 _maybe_start_bgm 显式 play
 		add_child(_bgm_player)
 	if _voice_player == null:
 		_voice_player = AudioStreamPlayer.new()
@@ -155,8 +164,8 @@ func _notification(what: int) -> void:
 
 # MARK: - 开关与 BGM
 
-## 背景音乐开关。关=暂停（保留进度）；开=若已过手势解锁则立即播，
-## 否则等 start_bgm()（首次手势）时再播。
+## 背景音乐开关。关=暂停（保留进度）；开=立即播（Web 端未过
+## 手势解锁时等 start_bgm() 首次手势再播）。
 func set_bgm(on: bool) -> void:
 	bgm_on = on
 	_ensure_players()
@@ -166,8 +175,8 @@ func set_bgm(on: bool) -> void:
 		_bgm_player.stream_paused = true
 
 
-## 浏览器手势后调用（首次点按/触摸）：解锁自动播放并开 BGM，
-## 同时趁还在首页启动语音分帧预加载，避免首句语音压在开打帧。
+## Web 端首次手势后调用：解锁自动播放并开 BGM，同时趁还在
+## 首页启动语音分帧预加载。原生端 setup 已自动解锁，重复调用无害。
 func start_bgm() -> void:
 	_gesture_unlocked = true
 	_ensure_players()

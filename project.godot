@@ -1,5 +1,5 @@
 ; Engine configuration file.
-; 一起来掼蛋 V1.0 —— 一份代码导出 Web / Android / iOS
+; 一起来掼蛋 V1.1 —— 一份代码导出 Web / Android / iOS
 ; It's best edited using the editor UI and not directly.
 
 config_version=5
@@ -7,15 +7,18 @@ config_version=5
 [application]
 
 config/name="一起来掼蛋"
-config/description="一起来掼蛋 V1.0：单机完整可玩，局域网联机下一阶段。"
+config/description="一起来掼蛋 V1.1：单机完整可玩，局域网联机上线。"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
+run/max_fps=0
 config/icon="res://assets/icon_512.png"
 boot_splash/bg_color=Color(0.012, 0.05, 0.14, 1)
 
 [audio]
 
 buses/default_bus_layout=""
+; iOS 音频会话 Playback(3)：静音开关下仍出声（Godot 默认 Ambient 会被静音）
+general/ios/session_category=3
 
 [display]
 
@@ -23,7 +26,7 @@ window/size/viewport_width=1917
 window/size/viewport_height=884
 window/stretch/mode="viewport"
 window/stretch/aspect="expand"
-window/handheld/orientation="landscape"
+window/handheld/orientation="sensor"
 
 [gui]
 

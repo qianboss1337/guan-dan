@@ -23,8 +23,10 @@ func run() -> void:
 	await process_frame
 	await process_frame
 	m.launch_done = true
-	m.wp = 852.0
-	m.hp = 393.0
+	m.wp = 956.0
+	m.hp = 440.0
+	m.safe_m = 59.0
+	m.safe_b = 21.0
 	m.s = 2.0
 	check("首页9张漂浮牌", m.float_cards.size() == 9)
 	check("漂浮牌首张大王spec", m.float_cards[0]["rank"] == "大王"
@@ -33,7 +35,7 @@ func run() -> void:
 
 	m.rng.seed = 20261213
 	m._start_game("quick")
-	check("快速一局进入发牌", m.state == "table" and m.phase == "dealing" and m.mode == "quick")
+	check("快速开始进入发牌", m.state == "table" and m.phase == "dealing" and m.mode == "quick")
 	var ids := {}
 	var sizes_ok := true
 	for h in m.hands:
@@ -166,7 +168,7 @@ func run() -> void:
 	m._process(0.7)
 	check("结算页显示", m.phase == "settlement")
 	m._activate("play_again")
-	check("快速一局再来一局重开", m.phase == "dealing" and m.mode == "quick")
+	check("快速开始再来一局重开", m.phase == "dealing" and m.mode == "quick")
 
 	m._start_game("full")
 	m.last_finish = [0, 1, 2, 3]
