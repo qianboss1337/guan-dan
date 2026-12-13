@@ -238,6 +238,17 @@ func _is_web() -> bool:
 	return OS.has_feature("web") or shot_web
 
 
+func _open_url(url: String) -> void:
+	# 网页版 OS.shell_open 走 window.open，但 Godot 输入事件经主循环队列
+	# 分发、不在浏览器点击手势调用栈内，新标签会被弹窗拦截器挡掉。
+	# 改用 JS 同步 window.open，被拦截（返回 null）时同页跳转兜底，保证必达。
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var js: Object = Engine.get_singleton("JavaScriptBridge")
+		js.eval("var w = window.open('%s', '_blank'); if (!w) { window.location.href = '%s'; }" % [url, url])
+	else:
+		OS.shell_open(url)
+
+
 func _ready() -> void:
 	Engine.max_fps = 120 # 120Hz：上限设 120 驱动 CADisplayLink preferredFrameRateRange，配合 plist CADisableMinimumFrameDurationOnPhone（0 时 iOS 只给 60）
 	rng.randomize()
@@ -2150,7 +2161,7 @@ func _activate(id: String) -> void:
 		"open_github":
 			if sound: sound.click()
 			_haptic()
-			OS.shell_open("https://github.com/qianboss1337/guan-dan")
+			_open_url("https://github.com/qianboss1337/guan-dan")
 		"announce_ok":
 			if sound: sound.click()
 			_haptic()
