@@ -279,15 +279,22 @@ func run() -> void:
 	check("短暂右姿态不解锁", m.orient_state == "locked")
 	for i in 8:
 		m._orient_tick(0.05, Vector3(0, -9.8, 0)) # 持续右姿态主动翻右
-	check("持续右姿态解锁", m.orient_state == "unlocking")
-	m._orient_tick(0.05, Vector3(0, 9.8, 0)) # 界面已翻岛右，右姿态g.y转正
-	check("界面翻右确认", m.orient_state == "unlocked")
+	check("持续右姿态解锁一次", m.orient_state == "unlocked")
+	for i in 60:
+		m._orient_tick(0.05, Vector3(0, 9.8, 0)) # 界面已翻岛右，右姿态g.y转正
+	check("解锁后保持自由态", m.orient_state == "unlocked")
 	for i in 60:
 		m._orient_tick(0.05, Vector3(9.8, 0, 0)) # 界面岛右+竖屏姿态
 	check("解锁后竖屏不误翻", m.orient_state == "unlocked")
 	for i in 8:
 		m._orient_tick(0.05, Vector3(0, -9.8, 0)) # 界面岛右+左姿态
-	check("翻回左重新锁左", m.orient_state == "locked")
+	check("翻回左不重锁不双翻", m.orient_state == "unlocked")
+	for cycle in 3:
+		for i in 20:
+			m._orient_tick(0.05, Vector3(0, 9.8, 0))
+		for i in 20:
+			m._orient_tick(0.05, Vector3(0, -9.8, 0))
+	check("反复左右翻永不重锁", m.orient_state == "unlocked")
 	check("姿态判定符号", m._orient_posture(Vector3(-9.8, 0, 0), true) == "portrait"
 		and m._orient_posture(Vector3(0, -9.8, 0), true) == "right"
 		and m._orient_posture(Vector3(0, 9.8, 0), true) == "left"

@@ -83,14 +83,12 @@ var launch_done := true # Godot 标志播完进横屏入场动画，再进首页
 var intro_t := 0.0 # 原启动动画横屏版约2.3s：牌扇+标题+副标题+版本，不可跳过，播完进首页
 var intro_done := false
 var home_enter_t := 0.0 # 入场后首页元素顺滑淡入上浮
-# 方向状态机：locked=锁左横屏（启动默认，用户不主动翻右永不解锁）
-# unlocking=已切 sensor 等界面翻到右横屏确认；unlocked=右横屏自由态，
-# 持续左姿态才重新锁左。竖屏/过渡姿态任何状态都不触发切换。
+# 方向状态机：locked=锁左横屏（启动默认，用户不主动翻右永不解锁）；
+# unlocked=已解锁永久 sensor 自由翻转，绝不重锁（重锁会导致每转一次翻两次，
+# 诊断录屏实锤：左姿态 g.y≈+9.3、右姿态 g.y≈-8.8，判定符号正确）。
 var orient_state := "locked"
-var orient_intent_t := 0.0 # 主动翻转意图持续计时（防误判）
-var orient_unlock_t := 0.0 # 解锁后等界面翻转确认计时
+var orient_intent_t := 0.0 # 主动翻右意图持续计时（防误判）
 var orient_lock_poll := 0.0 # 锁定期间周期重申间隔计时
-var orient_diag_log := "boot" # 临时诊断：最近一次状态切换（真机录屏读数用，定符号后删）
 var W := 1912.0 # 物理像素
 var H := 880.0
 var s := 2.0 # px per pt
@@ -353,48 +351,23 @@ static func _orient_posture(g: Vector3, interface_right: bool) -> String:
 
 
 func _orient_tick(delta: float, g: Vector3) -> void:
-	# 方向状态机（启动动画播完后每帧调用，任意页面）：
-	# locked：周期重申锁左；仅持续右姿态 0.35s（主动翻右）才解锁。
-	# unlocking：等重力符号确认界面已翻到岛右（右姿态 g.y 转正），
-	#   1.2s 未确认也进 unlocked（sensor 已接管，不再拉回左）。
-	# unlocked：持续左姿态 0.35s 重新锁左；竖屏不触发任何切换，
-	#   sensor 只支持双横屏，竖屏保持当前横屏不误翻。
-	match orient_state:
-		"locked":
-			orient_lock_poll -= delta
-			if orient_lock_poll <= 0.0:
-				orient_lock_poll = 0.25
-				_force_left_landscape()
-			if _orient_posture(g, true) == "right":
-				orient_intent_t += delta
-				if orient_intent_t >= 0.35:
-					orient_intent_t = 0.0
-					orient_unlock_t = 0.0
-					orient_state = "unlocking"
-					orient_diag_log = "t=%.1f locked>unlocking g=(%.1f,%.1f)" % [time, g.x, g.y]
-					gyro_calibrated = false # 界面翻转后重力符号变，陀螺仪重校准
-					_release_orientation()
-			else:
-				orient_intent_t = 0.0
-		"unlocking":
-			orient_unlock_t += delta
-			if _orient_posture(g, false) == "right" or orient_unlock_t >= 1.2:
-				orient_state = "unlocked"
-				orient_diag_log = "t=%.1f unlocking>unlocked g=(%.1f,%.1f)" % [time, g.x, g.y]
-				orient_intent_t = 0.0
-		"unlocked":
-			if _orient_posture(g, false) == "left":
-				orient_intent_t += delta
-				if orient_intent_t >= 0.35:
-					orient_intent_t = 0.0
-					orient_lock_poll = 0.0
-					orient_state = "locked"
-					orient_diag_log = "t=%.1f unlocked>locked g=(%.1f,%.1f)" % [time, g.x, g.y]
-					gyro_calibrated = false
-					_force_left_landscape()
-			else:
-				orient_intent_t = 0.0
-
+	# locked：周期重申锁左；仅持续右姿态 0.35s（主动翻右）才解锁一次。
+	# unlocked：永久 sensor 自由翻转，不做任何事、绝不重锁。
+	if orient_state != "locked":
+		return
+	orient_lock_poll -= delta
+	if orient_lock_poll <= 0.0:
+		orient_lock_poll = 0.25
+		_force_left_landscape()
+	if _orient_posture(g, true) == "right":
+		orient_intent_t += delta
+		if orient_intent_t >= 0.35:
+			orient_intent_t = 0.0
+			orient_state = "unlocked"
+			gyro_calibrated = false # 界面翻转后重力符号变，陀螺仪重校准
+			_release_orientation()
+	else:
+		orient_intent_t = 0.0
 
 func _init() -> void:
 	_force_left_landscape()
@@ -3719,7 +3692,6 @@ func _draw_dyn() -> void:
 		_draw_float_cards()
 		_draw_changelog_btn()
 		_draw_status_bar()
-		_draw_orient_diag()
 	else:
 		if phase != "dealing" and phase != "settlement":
 			_draw_badge_dynamics(2, _seat_center(2), false)
@@ -3747,60 +3719,6 @@ func _draw_dyn() -> void:
 			_draw_dealing()
 		_draw_bubbles()
 		_draw_status_bar()
-
-
-func _draw_orient_diag() -> void:
-	# 临时诊断版（方向未修复，真机录屏读数定符号，修好后整段删）：
-	# 首页左下实时显示 gravity、方向状态机、界面方向原始读数。
-	# 全 ASCII 避免子集字体缺字；safeL/safeR 为安全区左右原始内缩 pt，
-	# 灵动岛在哪侧哪侧内缩大，可判界面实际横屏侧。
-	var g := Input.get_gravity()
-	var iface := "?"
-	match DisplayServer.screen_get_orientation():
-		DisplayServer.SCREEN_LANDSCAPE:
-			iface = "LANDSCAPE"
-		DisplayServer.SCREEN_PORTRAIT:
-			iface = "PORTRAIT"
-		DisplayServer.SCREEN_REVERSE_LANDSCAPE:
-			iface = "REV_LANDSCAPE"
-		DisplayServer.SCREEN_REVERSE_PORTRAIT:
-			iface = "REV_PORTRAIT"
-		DisplayServer.SCREEN_SENSOR_LANDSCAPE:
-			iface = "SENSOR_LAND"
-		DisplayServer.SCREEN_SENSOR_PORTRAIT:
-			iface = "SENSOR_PORT"
-		DisplayServer.SCREEN_SENSOR:
-			iface = "SENSOR"
-	var safe_l := 0.0
-	var safe_r := 0.0
-	var sa := DisplayServer.get_display_safe_area()
-	var win := DisplayServer.window_get_size()
-	if win.x > 0 and wp > 0:
-		var ppx := float(win.x) / wp
-		safe_l = float(sa.position.x) / ppx
-		safe_r = float(win.x - sa.position.x - sa.size.x) / ppx
-	var lines := [
-		"DIAG t=%.1f g.x=%+.2f g.y=%+.2f g.z=%+.2f" % [time, g.x, g.y, g.z],
-		"state=%s intent=%.2f posture(ifR)=%s posture(ifL)=%s" % [
-			orient_state, orient_intent_t,
-			_orient_posture(g, true), _orient_posture(g, false)],
-		"iface=%s win=%dx%d safeL=%.0f safeR=%.0f" % [
-			iface, int(wp), int(hp), safe_l, safe_r],
-		"last: " + orient_diag_log,
-	]
-	var fs := 12.5
-	var pw := 0.0
-	for ln in lines:
-		pw = maxf(pw, _text_w(ln, fs))
-	pw += 16
-	var ph := lines.size() * 16.0 + 10.0
-	var x0 := safe_m + 8.0
-	var y0 := _safe_h() - ph - 6.0
-	cv.draw_rect(R(x0, y0, pw, ph), Color(0, 0, 0, 0.72))
-	cv.draw_rect(R(x0, y0, pw, ph), Color(0.4, 1.0, 0.5, 0.9), false, 1.2 * s)
-	for i in lines.size():
-		_text_left(x0 + 8, y0 + 13.0 + i * 16.0, lines[i], fs,
-			Color(0.55, 1.0, 0.6) if i == 0 else Color(1, 1, 0.75))
 
 
 func _draw_changelog_btn() -> void:
