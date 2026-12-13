@@ -166,6 +166,7 @@ var host_address := ""
 var host_candidates: Array = []
 var seats: Array = [] # NetSeatInfo 字典数组（主机坐标）
 var selftest_running := false
+var _selftest_temp_nick := false
 var selftest_lines: Array = []
 
 var _token := ""
@@ -208,6 +209,9 @@ func _load_identity() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load("user://lan.cfg") == OK:
 		nickname = str(cfg.get_value("lan", "nickname", ""))
+	if nickname == "自测房主":
+		nickname = "" # 旧版自测临时昵称误落盘，清理掉
+		_save_identity()
 		_token = str(cfg.get_value("lan", "token", ""))
 	if _token.is_empty():
 		_token = _make_uuid()
@@ -237,12 +241,10 @@ func _refresh_seats_preview() -> void:
 		return
 	seats = []
 	for seat in 4:
-		seats.append({"seat": seat,
-			"nickname": nickname if seat == 0 else "",
-			"avatar": "AvatarSelf" if seat == 0 else "",
-			"human": seat == 0, "ready": seat == 0,
-			"online": seat == 0,
-			"kind": "human" if seat == 0 else "empty"})
+		# 未建房四座全空，不预填自己（曾显示「自测房主 已准备 房主」误导）
+		seats.append({"seat": seat, "nickname": "", "avatar": "",
+			"human": false, "ready": false, "online": false,
+			"kind": "empty"})
 
 
 func _lobby_changed() -> void:
@@ -869,6 +871,7 @@ func run_self_test() -> void:
 		return
 	if nickname.strip_edges().is_empty():
 		nickname = "自测房主"
+		_selftest_temp_nick = true # 自测临时昵称不落盘，结束恢复为空
 	selftest_running = true
 	selftest_lines = ["开始自测：本机建房 + 3 个虚拟客户端回环加入…"]
 	mode = "full"
@@ -897,7 +900,7 @@ func _selftest_poll(now: int) -> void:
 	if _selftest.is_empty():
 		return
 	if now > int(_selftest["deadline"]):
-		_selftest_log("✗ 自测超时（240 秒未打完）")
+		_selftest_log("× 自测超时（240 秒未打完）")
 		_selftest_finish(false, "超时")
 		return
 	for vc in _selftest["clients"]:
@@ -934,7 +937,7 @@ func _selftest_handle(vc: Dictionary, msg: Dictionary) -> void:
 		"snapshot":
 			_selftest_snapshot(vc, msg.get("snapshot", {}))
 		"error":
-			_selftest_log("✗ 虚拟客户端被拒：" + str(msg.get("error", "")))
+			_selftest_log("× 虚拟客户端被拒：" + str(msg.get("error", "")))
 		"ping":
 			conn.send_msg({"type": "pong"})
 
@@ -963,7 +966,7 @@ func _selftest_snapshot(vc: Dictionary, snap: Dictionary) -> void:
 		_selftest["sync_ok"] = snap.get("counts", []) == host_counts
 		_selftest_log("✓ 张数同步：客户端快照与主机一致 %s" % str(snap.get("counts", []))
 			if bool(_selftest["sync_ok"])
-			else "✗ 张数同步不一致：快照 %s" % str(snap.get("counts", [])))
+			else "× 张数同步不一致：快照 %s" % str(snap.get("counts", [])))
 	if phase == "settlement":
 		_selftest["settled"][my_seat] = true
 		if (_selftest["settled"] as Dictionary).size() == 3:
@@ -1026,6 +1029,10 @@ func _cancel_selftest() -> void:
 			(vc["conn"] as Conn).close()
 	_selftest = {}
 	selftest_running = false
+	if _selftest_temp_nick:
+		_selftest_temp_nick = false
+		nickname = ""
+		_save_identity()
 	if game != null:
 		game.net_selftest_fast = false
 

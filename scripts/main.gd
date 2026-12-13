@@ -239,7 +239,7 @@ func _is_web() -> bool:
 
 
 func _ready() -> void:
-	Engine.max_fps = 0 # 120Hz：不设帧率上限，配合 Info.plist CADisableMinimumFrameDurationOnPhone
+	Engine.max_fps = 120 # 120Hz：上限设 120 驱动 CADisplayLink preferredFrameRateRange，配合 plist CADisableMinimumFrameDurationOnPhone（0 时 iOS 只给 60）
 	rng.randomize()
 	if not OS.has_feature("web"):
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_PORTRAIT)
@@ -347,7 +347,9 @@ void fragment() {
 			shot_mode = parts[0]
 			shot_path = parts[1] if parts.size() > 1 else "/tmp/shot.png"
 	if shot_mode != "":
-		launch_done = true
+		launch_done = shot_mode != "launch"
+		if shot_mode == "launch":
+			launch_t = 1.6 # 启动动画中途截图：标题已显现
 		seen_version = APP_VERSION
 		rng.seed = 20261213
 		if shot_mode == "tableui":
@@ -468,7 +470,10 @@ void fragment() {
 			overlay_t = 1.0
 			rules_scroll = maxf(0.0, _rules_content_h()
 				- (_safe_h() - 36 - 62 - 78))
-	shot_t = 3.4 if shot_mode in ["home", "homeweb"] else 0.4
+	if shot_mode != "":
+		# 仅截图模式才设定时退出；普通运行设了会在 0.4s 后 quit()，
+		# 网页版主循环停止、画面冻在启动动画半空（V1.1 网页卡死根因）
+		shot_t = 3.4 if shot_mode in ["home", "homeweb"] else 0.4
 
 
 func _card(rank: String, suit: String) -> Dictionary:
@@ -2865,7 +2870,7 @@ func _process(delta: float) -> void:
 			(frost.material as ShaderMaterial).set_shader_parameter(
 				"radius", 30.0 * s)
 
-	if shot_t > 0.0:
+	if shot_mode != "" and shot_t > 0.0:
 		shot_t -= delta
 		if shot_t <= 0.0:
 			await RenderingServer.frame_post_draw
@@ -3317,7 +3322,14 @@ func _poll_status() -> void:
 
 
 func _native_battery() -> Array:
-	# 返回 [电量百分比(-1未知), 是否充电]，原生插件接入点
+	# 返回 [电量百分比(-1未知), 是否充电]。iOS 走 Battery 插件
+	# （ios/plugins/battery，UIDevice 真实电量）；无插件时降级
+	# 只画电池外框不崩、不造假。安卓后续再接。
+	if Engine.has_singleton("Battery"):
+		var b: Object = Engine.get_singleton("Battery")
+		if b != null and b.has_method("get_level"):
+			return [clampi(int(b.call("get_level")), -1, 100),
+				bool(b.call("is_charging"))]
 	return [-1, false]
 
 
@@ -5053,8 +5065,8 @@ func _draw_lan_seat_card(seat: int, cr: Rect2) -> void:
 		_text(br2.get_center().x + 5, br2.get_center().y, "已准备", 11, Color.WHITE)
 	# 房主添加/移除 AI 按钮（座位卡右侧，醒目金边）；客人只看状态
 	if lan.state == "hosting" and not lan.in_game and seat > 0:
-		var br := Rect2(cr.position.x + cr.size.x - 66,
-			cr.position.y + cr.size.y - 38, 58, 30)
+		var br := Rect2(cr.position.x + cr.size.x - 72,
+			cr.position.y + cr.size.y - 40, 64, 32)
 		if kind == "empty":
 			_lan_btn("lan_ai_add_%d" % seat, br, "+ AI", true, false, 14)
 		elif kind == "ai":
@@ -5081,7 +5093,7 @@ func _draw_lan() -> void:
 	var close_r := Rect2(panel.position.x + panel.size.x - 54,
 		panel.position.y + 16, 38, 38)
 	_navy_gold_btn(close_r, false)
-	_text(close_r.get_center().x, close_r.get_center().y, "✕", 17, GOLD_LIGHT)
+	_text(close_r.get_center().x, close_r.get_center().y, "×", 17, GOLD_LIGHT)
 	_add_btn("close_overlay", close_r)
 	if OS.has_feature("web"):
 		_text(panel.get_center().x, panel.position.y + 190,
@@ -5105,7 +5117,7 @@ func _draw_lan() -> void:
 			14, Color(CREAM.r, CREAM.g, CREAM.b, 0.9))
 	# 围桌布局：椭圆牌桌 + 上下左右四座位（对家上、右家右、左家左、房主下）
 	var cx := panel.get_center().x
-	var cy := panel.position.y + 226
+	var cy := panel.position.y + 218
 	# 桌影与椭圆桌（多层金边）
 	for layer in 3:
 		var rr := Vector2(262 - layer * 7, 92 - layer * 4)
@@ -5138,16 +5150,16 @@ func _draw_lan() -> void:
 		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
 	var card := Vector2(196, 74)
 	var seat_rects := {
-		0: Rect2(cx - card.x / 2, panel.position.y + 262, card.x, card.y),
+		0: Rect2(cx - card.x / 2, panel.position.y + 250, card.x, card.y),
 		1: Rect2(panel.position.x + panel.size.x - 22 - card.x,
 			cy - card.y / 2, card.x, card.y),
-		2: Rect2(cx - card.x / 2, panel.position.y + 116, card.x, card.y),
+		2: Rect2(cx - card.x / 2, panel.position.y + 112, card.x, card.y),
 		3: Rect2(panel.position.x + 22, cy - card.y / 2, card.x, card.y),
 	}
 	for seat in [2, 3, 1, 0]:
 		_draw_lan_seat_card(seat, seat_rects[seat])
 	# 底部操作行
-	var by := panel.position.y + panel.size.y - 78
+	var by := panel.position.y + panel.size.y - 72
 	if lan.state == "idle":
 		_lan_btn("lan_create", Rect2(cx - 230, by, 210, 44), "创建房间", true)
 		if not lan.selftest_running:
@@ -5169,7 +5181,7 @@ func _draw_lan() -> void:
 	elif lan.in_game:
 		_text(cx, by + 22, "对局进行中，关闭大厅回牌桌", 14, GOLD_LIGHT)
 	# 状态/错误/自测日志（底部一行，不压按钮）
-	var ty := panel.position.y + panel.size.y - 20
+	var ty := panel.position.y + panel.size.y - 16
 	if lan.error_text != "":
 		_text(cx, ty, lan.error_text, 13, Color(1.0, 0.6, 0.5))
 	elif not lan.selftest_lines.is_empty():

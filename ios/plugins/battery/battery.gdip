@@ -1,0 +1,14 @@
+[config]
+
+name="Battery"
+binary="libbattery.a"
+initialization="init_battery"
+deinitialization="deinit_battery"
+
+[dependencies]
+
+linked=[]
+embedded=[]
+system=["UIKit.framework", "Foundation.framework"]
+
+[plist]
