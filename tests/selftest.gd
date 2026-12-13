@@ -141,16 +141,20 @@ func run() -> void:
 	m.set_bg = "oval1"
 	m.set_scale = 115.0
 	m.set_fps = true
+	m._activate("set_btn_esport")
 	m._save_settings()
 	m.set_bg = "square1"
 	m.set_scale = 100.0
 	m.set_fps = false
+	m.set_btn_style = "guofeng"
 	m._load_settings()
-	check("设置持久化背景/大小/帧率", m.set_bg == "oval1"
-		and absf(m.set_scale - 115.0) < 0.01 and m.set_fps)
+	check("设置持久化背景/大小/帧率/按钮风格", m.set_bg == "oval1"
+		and absf(m.set_scale - 115.0) < 0.01 and m.set_fps
+		and m.set_btn_style == "esport")
 	m.set_bg = "square1"
 	m.set_scale = 100.0
 	m.set_fps = false
+	m.set_btn_style = "guofeng"
 	m._save_settings()
 	m._activate("settings")
 	check("设置页打开", m.overlay == "settings")

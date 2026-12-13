@@ -1,6 +1,6 @@
 extends Control
-## 一起来掼蛋 V1.1（局域网联机上线）
-const APP_VERSION := "V1.1"
+## 一起来掼蛋 V1.1.1（加入了2套局内按钮风格）
+const APP_VERSION := "V1.1.1"
 ## 以 iOS v2.1.8 源码为唯一参照：坐标系直接用 iOS pt（基准 956×440
 ## 横屏，iPhone 16 Pro Max 逻辑分辨率），源码常量原样搬入，绘制时乘缩放 s。
 ## Swift 的 w/h 是安全区尺寸（838×419），这里 wp/hp 为全屏 pt，
@@ -56,6 +56,7 @@ var set_vib := true
 var set_fps := false
 var set_scale := 100.0
 var set_bg := "oval1"
+var set_btn_style := "guofeng" # 按钮风格：guofeng=国风金玉（默认），esport=现代电竞
 
 var state := "home" # home / table
 var overlay := "" # "" / settings / changelog / rules / lan / licenses
@@ -375,7 +376,9 @@ void fragment() {
 			intro_t = 1.6 # 启动动画中段截图：牌扇已展开、标题显现
 		seen_version = APP_VERSION
 		rng.seed = 20261213
-		if shot_mode == "tableui":
+		if shot_mode in ["tableui", "tablebtn", "tablebtnA", "tablebtnB"]:
+			set_btn_style = {"tablebtnA": "guofeng",
+				"tablebtnB": "esport"}.get(shot_mode, "guofeng")
 			# UI 对照截图：理牌列 + 己方回合操作组 + 右家出牌/左家不出，
 			# 与正式版截图同状态逐项核对位置（安全区在 _process 模拟）
 			set_bg = "oval3"
@@ -392,6 +395,30 @@ void fragment() {
 				"info": Guandan.classify(played[3], round_level)}
 			counts[3] = 22
 			_begin_turn(0)
+			if shot_mode in ["tablebtn", "tablebtnA", "tablebtnB"]:
+				# 按钮风格截图：跟一张小牌，操作组三按钮同款同色且都可用
+				played[3] = [_card("3", "♣")]
+				combo_name[3] = "单张"
+				last_play = {"seat": 3, "cards": played[3],
+					"info": Guandan.classify(played[3], round_level)}
+				pass_flag.clear()
+				counts[3] = 26
+				first_mark_seat = 3
+				broadcast = names[3] + " 出 3"
+				selected[selected.size() - 1] = true
+		elif shot_mode in ["tableclock", "tableclock1", "tableclock3"]:
+			# AI 回合截图：核对倒计时位置（对家徽章正下方、左右家侧边）不切边不重叠
+			set_bg = "oval3"
+			_start_game("full")
+			_finish_deal()
+			broadcast = "小月 不出"
+			var clock_seat: int = {"tableclock": 2, "tableclock1": 1,
+				"tableclock3": 3}[shot_mode]
+			_begin_turn(clock_seat)
+			# 长气泡与侧边倒计时同屏，核对不重叠
+			_set_bubble(clock_seat, "接风，天王炸，我出完了，头游！")
+			ai_thinking_seat = -1
+			ai_has_pending = false
 		elif shot_mode.begins_with("table"):
 			if shot_mode.length() > 5:
 				set_bg = "oval" + shot_mode.substr(5)
@@ -741,6 +768,212 @@ func _navy_gold_btn(r: Rect2, prominent: bool = false, glow: bool = false,
 	_rrect(rect, Color(0, 0, 0, 0), bc, 1.6 if glow else 1.2, 10)
 
 
+# 对局按钮统一风格：深蓝玻璃底 + 金色渐变描边 + 顶部高光 + 柔和阴影；
+# primary=金色渐变填充深字（出牌/托管中/无牌可管的不出），
+# active=玻璃底金边外发光（有同花顺的花色），dim=去饱和灰蓝（禁用/无同花顺），
+# normal=玻璃底金边。按下缩小 0.96 并下沉 1pt、整体变暗。
+func _btn_fg(variant: String, enabled: bool = true) -> Color:
+	# 按钮文字/图标色随预览风格走，现有风格保持原样
+	match set_btn_style:
+		"guofeng":
+			if variant == "primary":
+				return Color(1.0, 0.93, 0.78)
+			return Color(0.98, 0.88, 0.62, 1.0 if enabled else 0.45)
+		"esport":
+			if variant == "primary":
+				return Color.WHITE
+			return Color(0.75, 0.95, 1.0, 1.0 if enabled else 0.45)
+		_:
+			if variant == "primary":
+				return Color(0.25, 0.15, 0.0)
+			return Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b,
+				1.0 if enabled else 0.45)
+
+
+func _cut_poly(r: Rect2, cut: float) -> PackedVector2Array:
+	# 斜切角多边形（左上/右下切角），电竞风
+	var p := r.position
+	var e := r.position + r.size
+	return PackedVector2Array([
+		P(p.x + cut, p.y), P(e.x, p.y), P(e.x, e.y - cut),
+		P(e.x - cut, e.y), P(p.x, e.y), P(p.x, p.y + cut),
+		P(p.x + cut, p.y)])
+
+
+func _game_btn_preview(r: Rect2, variant: String,
+		pressed: bool, alpha: float) -> void:
+	var rect := r
+	if pressed:
+		rect = Rect2(r.get_center() - r.size * 0.48 + Vector2(0, 1),
+			r.size * 0.96)
+		alpha *= 0.88
+	var dim := variant == "dim"
+	if set_btn_style == "guofeng":
+		# A 国风金玉：玉石绿底+金边双线+云纹角饰，主按钮朱红
+		_rrect(Rect2(rect.position + Vector2(0, 3), rect.size),
+			Color(0, 0, 0, 0.45 * alpha), Color(0, 0, 0, 0), 0, 10)
+		_grad_rect(rect, _a(GOLD_LIGHT, alpha), _a(GOLD_DARK, alpha), 10)
+		var inner := rect.grow(-2.0)
+		match variant:
+			"primary":
+				_grad_rect(inner, _a(Color(0.80, 0.18, 0.10), alpha),
+					_a(Color(0.52, 0.07, 0.05), alpha), 8)
+			"dim":
+				_grad_rect(inner, _a(Color(0.20, 0.26, 0.23), alpha),
+					_a(Color(0.11, 0.15, 0.13), alpha), 8)
+			_:
+				_grad_rect(inner, _a(Color(0.07, 0.38, 0.28), alpha),
+					_a(Color(0.02, 0.20, 0.15), alpha), 8)
+		# 内细金线
+		_rrect(inner.grow(-3.0), Color(0, 0, 0, 0),
+			Color(0.98, 0.82, 0.45, (0.35 if dim else 0.65) * alpha), 1.0, 6)
+		# 云纹角饰：四角小卷云弧
+		var cc := Color(0.98, 0.82, 0.45, (0.4 if dim else 0.9) * alpha)
+		for corner in [rect.position + Vector2(9, 9),
+				rect.position + Vector2(rect.size.x - 9, 9),
+				rect.position + Vector2(9, rect.size.y - 9),
+				rect.position + rect.size - Vector2(9, 9)]:
+			cv.draw_arc(P(corner.x, corner.y), 4.5 * s, 0, TAU * 0.78, 20,
+				cc, 1.6 * s, true)
+			cv.draw_arc(P(corner.x, corner.y), 2.0 * s, 0, TAU * 0.78, 14,
+				cc, 1.3 * s, true)
+	else:
+		# B 现代电竞：深色底+斜切角+霓虹蓝紫光边，主按钮蓝紫渐变发光
+		var cut := minf(14.0, rect.size.y * 0.32)
+		var neon := Color(0.20, 0.85, 1.0) # 青蓝
+		var violet := Color(0.72, 0.30, 1.0) # 紫
+		if variant == "primary":
+			for grow in [8.0, 4.0]:
+				cv.draw_colored_polygon(_cut_poly(rect.grow(grow), cut + grow),
+					Color(violet.r, violet.g, violet.b,
+						(0.14 if grow > 4.0 else 0.26) * alpha))
+		elif variant == "active":
+			cv.draw_colored_polygon(_cut_poly(rect.grow(3.5), cut + 3.5),
+				Color(neon.r, neon.g, neon.b, 0.30 * alpha))
+		cv.draw_colored_polygon(_cut_poly(
+			Rect2(rect.position + Vector2(0, 3), rect.size), cut),
+			Color(0, 0, 0, 0.5 * alpha))
+		var edge := Color(0.35, 0.38, 0.48) if dim else \
+			(violet if variant == "primary" else neon)
+		cv.draw_colored_polygon(_cut_poly(rect, cut), _a(edge, alpha))
+		var inner2 := rect.grow(-1.8)
+		if variant == "primary":
+			# 蓝紫斜渐变近似：上青下紫两段
+			cv.draw_colored_polygon(_cut_poly(inner2, cut - 1.8),
+				_a(Color(0.45, 0.16, 0.85), alpha))
+			var ip := inner2.position
+			var ie := inner2.position + inner2.size
+			var mid_y := ip.y + inner2.size.y * 0.55
+			cv.draw_colored_polygon(PackedVector2Array([
+				P(ip.x + cut - 1.8, ip.y), P(ie.x, ip.y), P(ie.x, mid_y),
+				P(ip.x, mid_y), P(ip.x, ip.y + cut - 1.8),
+				P(ip.x + cut - 1.8, ip.y)]),
+				_a(Color(0.05, 0.45, 0.95, 0.85), alpha))
+		elif dim:
+			cv.draw_colored_polygon(_cut_poly(inner2, cut - 1.8),
+				_a(Color(0.10, 0.11, 0.16), alpha))
+		else:
+			cv.draw_colored_polygon(_cut_poly(inner2, cut - 1.8),
+				_a(Color(0.05, 0.07, 0.16), alpha))
+		# 斜切 accent 短线（右下）
+		var e := rect.position + rect.size
+		cv.draw_line(P(e.x - cut - 10, e.y - 1.8), P(e.x - 1.8, e.y - cut + 8),
+			_a(edge, alpha), 2.2 * s, true)
+
+
+func _game_btn(r: Rect2, variant: String = "normal",
+		pressed: bool = false, alpha: float = 1.0) -> void:
+	if set_btn_style != "":
+		_game_btn_preview(r, variant, pressed, alpha)
+		return
+	var rect := r
+	if pressed:
+		rect = Rect2(r.get_center() - r.size * 0.48 + Vector2(0, 1),
+			r.size * 0.96)
+		alpha *= 0.88
+	var radius := rect.size.y / 2.0 # 胶囊形大弧度
+	var dim := variant == "dim"
+	# 立体浮雕：底部深色厚边 + 柔和阴影
+	_rrect(Rect2(rect.position + Vector2(0, 4), rect.size),
+		Color(0, 0, 0, 0.42 * alpha), Color(0, 0, 0, 0), 0, radius)
+	_rrect(Rect2(rect.position + Vector2(0, 2.5), rect.size),
+		_a(GOLD_DARK if variant == "primary" else Color(0.02, 0.04, 0.10),
+			alpha), Color(0, 0, 0, 0), 0, radius)
+	# 主按钮金色光环（多层扩散）/ 激活态外发光
+	if variant == "primary":
+		for grow in [9.0, 6.0, 3.0]:
+			_rrect(rect.grow(grow),
+				Color(1.0, 0.78, 0.25, (0.10 + (9.0 - grow) * 0.035) * alpha),
+				Color(0, 0, 0, 0), 0, radius + grow)
+	elif variant == "active":
+		_rrect(rect.grow(3.0),
+			Color(GOLD.r, GOLD.g, GOLD.b, 0.32 * alpha),
+			Color(0, 0, 0, 0), 0, radius + 3.0)
+	# 金色渐变描边：整块金渐变打底，内层玻璃底内缩 1.5 露出渐变边
+	if dim:
+		_grad_rect(rect, _a(Color(0.42, 0.45, 0.50), alpha),
+			_a(Color(0.26, 0.28, 0.33), alpha), radius)
+	else:
+		_grad_rect(rect, _a(GOLD_LIGHT, alpha), _a(GOLD_DARK, alpha), radius)
+	var inner := rect.grow(-1.5)
+	var ir := maxf(0.0, radius - 1.5)
+	match variant:
+		"primary":
+			_grad_rect(inner, _a(Color(1.0, 0.90, 0.55), alpha),
+				_a(Color(0.93, 0.62, 0.14), alpha), ir)
+		"dim":
+			_grad_rect(inner, _a(Color(0.16, 0.18, 0.23, 0.92), alpha),
+				_a(Color(0.09, 0.10, 0.14, 0.94), alpha), ir)
+		_:
+			# 深蓝玻璃：上亮下深、半透明透出牌桌
+			_grad_rect(inner, _a(Color(0.13, 0.24, 0.46, 0.90), alpha),
+				_a(Color(0.03, 0.08, 0.20, 0.94), alpha), ir)
+	# 顶部玻璃高光带 + 内描边
+	var hl := Rect2(inner.position + Vector2(radius * 0.7, 1.5),
+		Vector2(inner.size.x - radius * 1.4, inner.size.y * 0.38))
+	_grad_rect(hl, Color(1, 1, 1, (0.20 if variant == "primary" else 0.14) * alpha),
+		Color(1, 1, 1, 0.0), hl.size.y / 2.0)
+	_rrect(inner, Color(0, 0, 0, 0),
+		Color(1, 1, 1, (0.10 if dim else 0.16) * alpha), 0.8, ir)
+
+
+func _btn_icon(kind: String, c: Vector2, size: float, color: Color) -> void:
+	# 操作组新图标：不出=叉号圆圈，提示=灯泡，出牌=牌面+箭头
+	var u := size / 24.0
+	match kind:
+		"pass":
+			cv.draw_arc(P(c.x, c.y), 9.5 * u * s, 0, TAU, 40, color, 2.4 * u * s, true)
+			cv.draw_line(P(c.x - 4.5 * u, c.y - 4.5 * u),
+				P(c.x + 4.5 * u, c.y + 4.5 * u), color, 2.6 * u * s, true)
+			cv.draw_line(P(c.x + 4.5 * u, c.y - 4.5 * u),
+				P(c.x - 4.5 * u, c.y + 4.5 * u), color, 2.6 * u * s, true)
+		"hint":
+			cv.draw_circle(P(c.x, c.y - 2.5 * u), 7.0 * u * s, color)
+			cv.draw_circle(P(c.x - 2.2 * u, c.y - 5.0 * u), 2.0 * u * s,
+				Color(1, 1, 1, 0.85 * color.a))
+			_rrect(Rect2(c.x - 3.2 * u, c.y + 4.2 * u, 6.4 * u, 2.2 * u),
+				color, Color(0, 0, 0, 0), 0, 1.1 * u)
+			_rrect(Rect2(c.x - 2.4 * u, c.y + 7.2 * u, 4.8 * u, 2.0 * u),
+				color, Color(0, 0, 0, 0), 0, 1.0 * u)
+			for a in [-2.35, -1.57, -0.79]:
+				var d := Vector2(cos(a), sin(a))
+				cv.draw_line(P(c.x + d.x * 10.0 * u, c.y - 2.5 * u + d.y * 10.0 * u),
+					P(c.x + d.x * 12.5 * u, c.y - 2.5 * u + d.y * 12.5 * u),
+					color, 2.0 * u * s, true)
+		"play":
+			# 倾斜小牌面 + 右箭头
+			var card := Rect2(c.x - 11 * u, c.y - 9 * u, 13 * u, 18 * u)
+			_rrect(card, Color(1, 0.98, 0.92, color.a), color, 1.6 * u, 2.5 * u)
+			_text(card.get_center().x, card.get_center().y - 3.5 * u, "A",
+				10.5 * u, Color(0.75, 0.12, 0.14, color.a))
+			_text(card.get_center().x, card.get_center().y + 4.0 * u, "♥",
+				9.0 * u, Color(0.75, 0.12, 0.14, color.a))
+			var arrow := PackedVector2Array([
+				P(c.x + 4.5 * u, c.y - 5.5 * u), P(c.x + 12.5 * u, c.y),
+				P(c.x + 4.5 * u, c.y + 5.5 * u)])
+			cv.draw_colored_polygon(arrow, color)
+
+
 func _a(c: Color, alpha: float) -> Color:
 	return Color(c.r, c.g, c.b, c.a * alpha)
 
@@ -796,7 +1029,7 @@ func _settings_metrics() -> Dictionary:
 	var rows_n := int(ceil(float(bg_options.size()) / 4.0))
 	var grid_h := cell_h * rows_n + 8.0 * maxf(0.0, rows_n - 1.0)
 	var bg_h := 12.0 + 32.0 + 8.0 + grid_h + 12.0
-	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0 + 10.0 + 52.0
+	var content_h := 4.0 + 114.0 + 10.0 + 52.0 + 10.0 + 52.0 + 10.0 + bg_h + 10.0 + 30.0 + 10.0 + 52.0
 	var view_h := panel.size.y - 120.0
 	return {"panel": panel, "iw": iw, "col_w": col_w, "thumb_h": thumb_h,
 		"cell_h": cell_h, "grid_h": grid_h, "bg_h": bg_h,
@@ -1159,14 +1392,29 @@ func _played_center(seat: int) -> Vector2:
 			return Vector2(wp / 2 + 16, _hand_top() - 50)
 
 
+func _badge_half_w(seat: int) -> float:
+	# 与 _draw_seat_badge 非 compact 当前回合（scale 1.06）同公式
+	var text_w := maxf(_text_w(names[seat], 14),
+		_text_w("剩 " + str(counts[seat]) + " 张", 11.5))
+	var w := 9.0 * 2 + 42.0 + 8.0 + text_w \
+		+ (24.0 if ai_thinking_seat == seat else 0.0)
+	return w * 1.06 / 2.0
+
+
 func _clock_pos(seat: int) -> Vector2:
+	# 左家(1)/右家(3)放徽章侧边（朝牌桌中心一侧），垂直与徽章居中对齐；
+	# 对家(2)放徽章正下方居中（Hayden 指定，不挡播报栏/气泡/右上按钮）；
+	# 圆环半径 26，侧边间隔 6，下方与徽章中心距 56
 	match seat:
 		1:
-			return Vector2(safe_m + 68, _safe_h() * 0.34 + 68)
+			var c := _seat_center(seat)
+			return Vector2(c.x + _badge_half_w(seat) + 6.0 + 26.0, c.y)
 		2:
-			return Vector2(wp / 2 - 136, 34)
+			var c := _seat_center(seat)
+			return Vector2(c.x, c.y + 56.0)
 		3:
-			return Vector2(wp - safe_m - 68, _safe_h() * 0.34 + 68)
+			var c := _seat_center(seat)
+			return Vector2(c.x - _badge_half_w(seat) - 6.0 - 26.0, c.y)
 		_:
 			return Vector2(wp / 2 - 96, _hand_top() - 62)
 
@@ -1189,6 +1437,9 @@ func _load_settings() -> void:
 		set_fps = bool(cfg.get_value("settings", "fps", false))
 		set_scale = clampf(float(cfg.get_value("settings", "scale", 100.0)), 70.0, 130.0)
 		set_bg = str(cfg.get_value("settings", "tableBg", "oval1"))
+		set_btn_style = str(cfg.get_value("settings", "btnStyle", "guofeng"))
+		if set_btn_style not in ["guofeng", "esport"]:
+			set_btn_style = "guofeng"
 		# 旧 9 套存档归一化到新 8 套，无效值回默认皇家深蓝
 		set_bg = {"square1": "oval1", "square2": "oval2",
 			"square3": "oval3", "square4": "oval4",
@@ -1207,6 +1458,7 @@ func _save_settings() -> void:
 	cfg.set_value("settings", "fps", set_fps)
 	cfg.set_value("settings", "scale", set_scale)
 	cfg.set_value("settings", "tableBg", set_bg)
+	cfg.set_value("settings", "btnStyle", set_btn_style)
 	cfg.set_value("announcement", "seenVersion", seen_version)
 	cfg.save("user://settings.cfg")
 
@@ -2259,6 +2511,11 @@ func _activate(id: String) -> void:
 			if sound: sound.click()
 			_haptic()
 			_save_settings()
+		"set_btn_guofeng", "set_btn_esport":
+			set_btn_style = id.trim_prefix("set_btn_")
+			if sound: sound.click()
+			_haptic()
+			_save_settings()
 		"lan_create", "lan_join", "lan_ready", "lan_start", "lan_leave", "lan_selftest":
 			if sound: sound.click()
 			_haptic()
@@ -2963,14 +3220,14 @@ func _bg_signature() -> String:
 		current_seat, first_mark_seat, set_bg, set_scale, names, round_level,
 		team_level_idx, finished, no_beat, ai_thinking_seat,
 		str(hands[2].size()) if finished.has(0) else "",
-		card_tex_ready, int(countdown) if phase == "my" else 0,
+		card_tex_ready, set_btn_style, int(countdown) if phase == "my" else 0,
 		int(safe_m), int(safe_b), str(sel_lift), quick_note, avatar_keys, net_role])
 
 
 func _overlay_signature() -> String:
 	return str([int(W), int(H), overlay, int(settings_scroll),
 		int(rules_scroll), int(changelog_scroll), int(licenses_scroll), set_bgm, set_sfx,
-		set_vib, set_fps, set_scale, set_bg, card_tex_ready,
+		set_vib, set_fps, set_scale, set_bg, set_btn_style, card_tex_ready,
 		int(overlay_t * 20), overlay_closing, announce_show,
 		int(announce_t * 20), phase, int(settlement_scroll),
 		int(safe_m), int(safe_b), _lan_sig()])
@@ -3112,15 +3369,11 @@ func _draw_dyn() -> void:
 		if phase == "my" and not trustee and not peek and overlay == "":
 			var scale := set_scale / 100.0
 			var pos := _action_pos()
-			var btn_w := 24 * 2 + _text_w("不出", 19)
 			var clock_c: Vector2
 			if no_beat:
-				clock_c = Vector2(pos.x - (52 + 12 + btn_w) * scale / 2
-					+ 26 * scale, pos.y)
+				clock_c = Vector2(pos.x - 192 * scale / 2 + 26 * scale, pos.y)
 			else:
-				var total := (btn_w * 3 + 52 + 30) * scale
-				clock_c = Vector2(pos.x - total / 2 + (btn_w + 10) * scale
-					+ 26 * scale, pos.y)
+				clock_c = Vector2(pos.x - 472 * scale / 2 + 166 * scale, pos.y)
 			_draw_clock(clock_c, countdown, scale)
 		if first_mark_seat >= 0 and phase != "settlement" and (phase != "dealing"
 				or deal_t >= DEAL_FIRST_MARK):
@@ -3250,7 +3503,7 @@ func _draw_home() -> void:
 			press_button == "app_tip" and press_kind == "button")
 		var tx := tip_r.position.x + 30
 		cv.draw_string(emoji_font, Vector2(tx * s, (y + lan_h / 2 + 8) * s),
-			"📶", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
+			"🎨", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
 		tx += 24 + 8
 		_text_left(tx, y + lan_h / 2, tip_txt, 16.5, GOLD_LIGHT)
 		tx += _text_w(tip_txt, 16.5) + 8
@@ -3567,6 +3820,9 @@ func _draw_bubbles() -> void:
 			continue
 		var pos: Vector2 = positions[seat]
 		var w := _text_w(text, 13.5) + 24
+		if seat == 2:
+			# 对家倒计时在徽章正下方，气泡左缘避开倒计时圆环（中心+40）
+			pos.x = maxf(pos.x, wp / 2 + 40.0 + w / 2)
 		var r := Rect2(pos - Vector2(w, 27) / 2, Vector2(w, 27))
 		_rrect(r, Color.WHITE, GOLD, 1.6, 13.5)
 		_text(pos.x, pos.y, text, 13.5, Color(0.12, 0.14, 0.20))
@@ -3721,15 +3977,54 @@ func _draw_table_bg() -> void:
 			cv.draw_texture_rect(vignette_tex, R(0, 0, wp, hp), false)
 
 
-func _info_panel(r: Rect2) -> void:
-	# InfoPanelStyle：深蓝渐变、双层金边圆角14/10.5、微光阴影
-	_rrect(Rect2(r.position + Vector2(0, 3), r.size), Color(0, 0, 0, 0.45),
-		Color(0, 0, 0, 0), 0, 14)
-	_grad_rect(r, Color(NAVY_LIGHT.r, NAVY_LIGHT.g, NAVY_LIGHT.b, 0.92),
-		Color(NAVY_DEEP.r, NAVY_DEEP.g, NAVY_DEEP.b, 0.94), 14)
-	_rrect(r, Color(0, 0, 0, 0), GOLD, 1.8, 14)
-	_rrect(r.grow(-3.5), Color(0, 0, 0, 0),
-		Color(GOLD.r, GOLD.g, GOLD.b, 0.38), 0.8, 10.5)
+func _info_panel(r: Rect2, alpha: float = 1.0) -> void:
+	# 级牌框/播报栏/首出徽章与对局按钮同步风格：
+	# A 玉石绿金边云纹，B 霓虹斜切，默认深蓝玻璃金边
+	if set_btn_style == "guofeng":
+		_rrect(Rect2(r.position + Vector2(0, 3), r.size),
+			Color(0, 0, 0, 0.45 * alpha), Color(0, 0, 0, 0), 0, 14)
+		_grad_rect(r, _a(GOLD_LIGHT, alpha), _a(GOLD_DARK, alpha), 14)
+		var inner := r.grow(-2.0)
+		_grad_rect(inner, _a(Color(0.07, 0.38, 0.28, 0.96), alpha),
+			_a(Color(0.02, 0.20, 0.15, 0.97), alpha), 12)
+		_rrect(inner.grow(-3.0), Color(0, 0, 0, 0),
+			Color(0.98, 0.82, 0.45, 0.55 * alpha), 1.0, 9)
+		var cc := Color(0.98, 0.82, 0.45, 0.9 * alpha)
+		for corner in [r.position + Vector2(9, 9),
+				r.position + Vector2(r.size.x - 9, 9),
+				r.position + Vector2(9, r.size.y - 9),
+				r.position + r.size - Vector2(9, 9)]:
+			cv.draw_arc(P(corner.x, corner.y), 4.5 * s, 0, TAU * 0.78, 20,
+				cc, 1.6 * s, true)
+			cv.draw_arc(P(corner.x, corner.y), 2.0 * s, 0, TAU * 0.78, 14,
+				cc, 1.3 * s, true)
+	elif set_btn_style == "esport":
+		var cut := minf(14.0, r.size.y * 0.32)
+		var neon := Color(0.20, 0.85, 1.0)
+		cv.draw_colored_polygon(_cut_poly(r.grow(3.5), cut + 3.5),
+			Color(neon.r, neon.g, neon.b, 0.22 * alpha))
+		cv.draw_colored_polygon(_cut_poly(
+			Rect2(r.position + Vector2(0, 3), r.size), cut),
+			Color(0, 0, 0, 0.5 * alpha))
+		cv.draw_colored_polygon(_cut_poly(r, cut), _a(neon, alpha))
+		cv.draw_colored_polygon(_cut_poly(r.grow(-1.8), cut - 1.8),
+			_a(Color(0.05, 0.07, 0.16, 0.97), alpha))
+		var e := r.position + r.size
+		cv.draw_line(P(e.x - cut - 10, e.y - 1.8),
+			P(e.x - 1.8, e.y - cut + 8), _a(neon, alpha), 2.2 * s, true)
+	else:
+		_rrect(Rect2(r.position + Vector2(0, 3), r.size),
+			Color(0, 0, 0, 0.45 * alpha), Color(0, 0, 0, 0), 0, 14)
+		_grad_rect(r, _a(GOLD_LIGHT, alpha), _a(GOLD_DARK, alpha), 14)
+		var inner2 := r.grow(-1.5)
+		_grad_rect(inner2, _a(Color(0.13, 0.24, 0.46, 0.94), alpha),
+			_a(Color(0.03, 0.08, 0.20, 0.96), alpha), 12.5)
+		var hl := Rect2(inner2.position + Vector2(14, 1.5),
+			Vector2(inner2.size.x - 28, inner2.size.y * 0.38))
+		_grad_rect(hl, Color(1, 1, 1, 0.14 * alpha),
+			Color(1, 1, 1, 0.0), hl.size.y / 2.0)
+		_rrect(inner2, Color(0, 0, 0, 0),
+			Color(1, 1, 1, 0.16 * alpha), 0.8, 12.5)
 
 
 func _draw_level_panel() -> void:
@@ -3737,10 +4032,11 @@ func _draw_level_panel() -> void:
 	var r := Rect2(safe_m + 2, 64 - 25.5, 160, 51)
 	_info_panel(r)
 	_text_left(safe_m + 2 + 12, 64 - 9, "我方 " + Guandan.rank_text(team_level_idx[0] + 2)
-		+ " · 对方 " + Guandan.rank_text(team_level_idx[1] + 2), 13, GOLD_LIGHT)
+		+ " · 对方 " + Guandan.rank_text(team_level_idx[1] + 2), 13,
+		_btn_fg("normal"))
 	_text_left(safe_m + 2 + 12, 64 + 9, "本局打 " + Guandan.rank_text(round_level)
 		+ " · 逢人配 ♥" + Guandan.rank_text(round_level), 12,
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.85))
+		_a(_btn_fg("normal"), 0.85))
 
 
 func _draw_message_pill() -> void:
@@ -3753,34 +4049,47 @@ func _draw_message_pill() -> void:
 	var r := Rect2(safe_m + 2 + 160 + 4, 62 - h / 2, 176, h)
 	_info_panel(r)
 	_icon("megaphone", Vector2(r.position.x + 12 + 5.5, r.position.y + 9 + 7),
-		11, GOLD)
+		11, _btn_fg("normal"))
 	for i in lines.size():
 		_text_left(r.position.x + 12 + 11 + 7,
-			r.position.y + 9 + lh * i + lh / 2, lines[i], 12.5, CREAM)
+			r.position.y + 9 + lh * i + lh / 2, lines[i], 12.5,
+			_btn_fg("normal"))
 
 
 func _draw_top_right() -> void:
-	# 规则/设置/首页/重开 spacing8，13.5pt padding h11 v7
-	# position x=w-12-156, y=30
+	# 规则/设置/首页/重开：圆形图标钮直径40 + 下方小字，右对齐安全区
 	var defs := [["rules", "规则", "book"], ["settings", "设置", "gear"],
 		["home", "首页", "house"], ["restart", "重开", "restart"]]
-	var widths: Array = []
-	var total := 24.0
-	for d in defs:
-		var w2 := 11 * 2 + 15 + 4 + _text_w(d[1], 13.5)
-		widths.append(w2)
-		total += w2
-	var x := wp - safe_m - 12 - 156 - total / 2
+	var cell := 48.0
+	var total := cell * 4 + 6.0 * 3
+	var x := wp - safe_m - 12 - total
 	for i in defs.size():
-		var r := Rect2(x, 30 - 15.5, widths[i], 31)
+		var c := Vector2(x + cell / 2, 24)
+		var r := Rect2(x, 6, cell, 54)
 		if overlay == "":
 			_add_btn(defs[i][0], r)
-		_navy_gold_btn(r, false, false, false,
-			press_button == defs[i][0] and press_kind == "button")
-		_icon(defs[i][2], Vector2(x + 11 + 7.5, 30), 13.5, GOLD_LIGHT)
-		_text_left(x + 11 + 15 + 4, 30, defs[i][1], 13.5, GOLD_LIGHT)
-		x += widths[i] + 8
-
+		var pressed: bool = press_button == defs[i][0] and press_kind == "button"
+		var cc := c + Vector2(0, 1.5 if pressed else 0)
+		var ring := GOLD
+		var core := Color(0.08, 0.17, 0.38, 0.96)
+		var fg2 := GOLD_LIGHT
+		if set_btn_style == "guofeng":
+			core = Color(0.04, 0.30, 0.22, 0.97)
+			fg2 = Color(0.98, 0.88, 0.62)
+		elif set_btn_style == "esport":
+			ring = Color(0.20, 0.85, 1.0)
+			core = Color(0.05, 0.07, 0.16, 0.97)
+			fg2 = Color(0.75, 0.95, 1.0)
+			cv.draw_circle(P(cc.x, cc.y), 23 * s,
+				Color(0.20, 0.85, 1.0, 0.20))
+		cv.draw_circle(P(cc.x, cc.y + 3), 20 * s, Color(0, 0, 0, 0.40))
+		cv.draw_circle(P(cc.x, cc.y), 20 * s, ring)
+		cv.draw_circle(P(cc.x, cc.y), 17 * s, core)
+		cv.draw_arc(P(cc.x, cc.y), 17 * s, PI * 1.05, PI * 1.75, 28,
+			Color(1, 1, 1, 0.35), 1.6 * s, true)
+		_icon(defs[i][2], cc, 17, fg2)
+		_text(c.x, 50, defs[i][1], 10.5, fg2)
+		x += cell + 6
 
 func _draw_seat_badge(seat: int, center: Vector2, compact: bool) -> void:
 	# seatBadge：头像42/34、名字14、剩X张11.5、padding h9/6? v6/4、圆角14
@@ -3982,27 +4291,55 @@ func _tag_color(tag: String) -> Color:
 func _draw_bottom_bar() -> void:
 	# 底栏背景全宽高50（bottomBarH+4）顶部金线；控件高46
 	var bar := Rect2(0, _safe_h() - 48, wp, 50)
-	cv.draw_rect(RR(bar), Color(0.03, 0.05, 0.10, 0.72))
-	cv.draw_rect(R(0, _safe_h() - 48, wp, 1), Color(GOLD.r, GOLD.g, GOLD.b, 0.45))
+	var bar_col := Color(0.03, 0.05, 0.10, 0.72)
+	var bar_line := Color(GOLD.r, GOLD.g, GOLD.b, 0.45)
+	if set_btn_style == "guofeng":
+		bar_col = Color(0.02, 0.10, 0.08, 0.78)
+	elif set_btn_style == "esport":
+		bar_col = Color(0.04, 0.03, 0.10, 0.80)
+		bar_line = Color(0.20, 0.85, 1.0, 0.55)
+	cv.draw_rect(RR(bar), bar_col)
+	cv.draw_rect(R(0, _safe_h() - 48, wp, 1), bar_line)
 	# 己方紧凑徽章左下
 	_draw_seat_badge(0, Vector2(safe_m + 12 + 47, _safe_h() - 23), true)
 	if overlay != "":
 		return
-	# 花色按钮中央 36x36 spacing8
+	# 花色圆形徽章按钮 直径42 spacing10：金环+深蓝芯+花色字
 	var suits := ["♠", "♥", "♣", "♦"]
-	var sx := wp / 2 - (36 * 4 + 8 * 3) / 2
+	var sx := wp / 2 - (42 * 4 + 10 * 3) / 2
 	for i in 4:
-		var r := Rect2(sx + i * 44, _safe_h() - 23 - 18, 36, 36)
+		var r := Rect2(sx + i * 52, _safe_h() - 23 - 21, 42, 42)
 		_add_btn("suit_" + suits[i], r)
 		var has: bool = _suit_available(suits[i])
 		var active := _is_my_turn()
-		_navy_gold_btn(r, false, has, not has,
-			press_button == "suit_" + suits[i] and press_kind == "button",
-			1.0 if active else 0.75)
+		var alpha := 1.0 if active else 0.75
+		var c := r.get_center()
+		if press_button == "suit_" + suits[i] and press_kind == "button":
+			c.y += 1.5
+			alpha *= 0.88
+		# 阴影 + 激活光环 + 金环 + 芯
+		var glow_col := Color(1.0, 0.78, 0.25, 0.28 * alpha)
+		var ring_col := GOLD if has else Color(0.35, 0.38, 0.43)
+		var core_col := Color(0.10, 0.20, 0.42) if has \
+			else Color(0.10, 0.12, 0.17)
+		if set_btn_style == "guofeng" and has:
+			core_col = Color(0.05, 0.34, 0.25)
+		elif set_btn_style == "esport":
+			glow_col = Color(0.72, 0.30, 1.0, 0.32 * alpha)
+			if has:
+				ring_col = Color(0.20, 0.85, 1.0)
+				core_col = Color(0.05, 0.07, 0.16)
+		cv.draw_circle(P(c.x, c.y + 3), 21 * s, Color(0, 0, 0, 0.40 * alpha))
+		if has:
+			cv.draw_circle(P(c.x, c.y), 24.5 * s, glow_col)
+		cv.draw_circle(P(c.x, c.y), 21 * s, _a(ring_col, alpha))
+		cv.draw_circle(P(c.x, c.y), 17.5 * s, _a(core_col, alpha))
+		cv.draw_arc(P(c.x, c.y), 17.5 * s, PI * 1.05, PI * 1.75, 24,
+			Color(1, 1, 1, 0.35 * alpha), 1.6 * s, true)
 		var red := i == 1 or i == 3
-		_text(r.get_center().x, r.get_center().y, suits[i], 19,
+		_text(c.x, c.y, suits[i], 20,
 			(Color(1.0, 0.36, 0.42) if red else CREAM) if has
-			else Color(0.42, 0.45, 0.50))
+			else Color(0.42, 0.45, 0.50, alpha))
 	# 右下托管 + 理牌/还原 spacing8，14.5pt padding h15 v8
 	var labels := [["trustee", "托管中" if trustee else "托管"],
 		["sort", "还原" if grouped else "理牌"]]
@@ -4014,62 +4351,65 @@ func _draw_bottom_bar() -> void:
 		total += w2
 	var x := wp - safe_m - 12 - total
 	for i in labels.size():
-		var r := Rect2(x, _safe_h() - 23 - 17.5, widths[i], 35)
+		var r := Rect2(x, _safe_h() - 23 - 18, widths[i], 36)
 		_add_btn(labels[i][0], r)
-		_navy_gold_btn(r, labels[i][0] == "trustee" and trustee, false, false,
+		_game_btn(r, "primary" if labels[i][0] == "trustee" and trustee
+			else "normal",
 			press_button == labels[i][0] and press_kind == "button")
 		_text(r.get_center().x, r.get_center().y, labels[i][1], 14.5,
-			Color(0.25, 0.15, 0.0) if labels[i][0] == "trustee" and trustee
-			else GOLD_LIGHT)
+			_btn_fg("primary" if labels[i][0] == "trustee" and trustee
+				else "normal"))
 		x += widths[i] + 8
 
 
 func _draw_action_cluster() -> void:
-	# 不出-倒计时52-提示-出牌 spacing10，按钮19pt padding h24 v12，整体缩放
-	# 无牌可管时只显示倒计时+黄色「不出」（v2.0.34 样式）
+	# 胶囊操作组：不出128 - 倒计时52 - 提示128 - 出牌128（三按钮等大）
 	var scale := set_scale / 100.0
 	var pos := _action_pos()
-	var btn_w := 24 * 2 + _text_w("不出", 19)
-	var btn_h := 47.0
 	var can_pass := not last_play.is_empty() and int(last_play["seat"]) != 0
 	var can_play := _can_play_selected()
-	var defs: Array
 	if no_beat:
-		defs = [["pass", "不出", true, true]]
-		var total := (52 + 12 + btn_w) * scale
-		var x := pos.x - total / 2 + (52 + 12) * scale
-		var r := Rect2(x, pos.y - btn_h * scale / 2, btn_w * scale, btn_h * scale)
+		var total := (52 + 12 + 128) * scale
+		var r := Rect2(pos.x - total / 2 + 64 * scale,
+			pos.y - 27 * scale, 128 * scale, 54 * scale)
 		_add_btn("pass", r)
-		_navy_gold_btn(r, true, false, false,
+		_game_btn(r, "normal",
 			press_button == "pass" and press_kind == "button")
-		_text(r.get_center().x, r.get_center().y, "不出", 19 * scale,
-			Color(0.25, 0.15, 0.0))
+		_btn_icon("pass", Vector2(r.position.x + 30 * scale, pos.y),
+			26 * scale, _btn_fg("normal"))
+		_text(r.position.x + 78 * scale, pos.y, "不出", 21 * scale,
+			_btn_fg("normal"))
 		return
-	defs = [["pass", "不出", false, can_pass],
-		["hint", "提示", false, true],
-		["play", "出牌", true, can_play]]
-	var total2 := (btn_w * 3 + 52 + 30) * scale
+	var defs := [["pass", "不出", 128.0, 54.0, can_pass],
+		["hint", "提示", 128.0, 54.0, true],
+		["play", "出牌", 128.0, 54.0, can_play]]
+	var total2 := 472.0 * scale
 	var x2 := pos.x - total2 / 2
 	for i in 3:
 		if i == 1:
-			x2 += (52 + 10) * scale # 倒计时圆环在动态层画
-		var r := Rect2(x2, pos.y - btn_h * scale / 2, btn_w * scale, btn_h * scale)
+			x2 += 64 * scale # 倒计时圆环在动态层画
+		var bw: float = defs[i][2] * scale
+		var bh: float = defs[i][3] * scale
+		var r := Rect2(x2, pos.y - bh / 2, bw, bh)
 		_add_btn(defs[i][0], r)
-		_navy_gold_btn(r, defs[i][2], false, false,
+		# 操作组三按钮同款同色同尺寸，仅禁用时变灰
+		var variant := "dim" if not defs[i][4] else "normal"
+		_game_btn(r, variant,
 			press_button == defs[i][0] and press_kind == "button",
-			1.0 if defs[i][3] else 0.42)
-		_text(r.get_center().x, r.get_center().y, defs[i][1], 19 * scale,
-			Color(0.25, 0.15, 0.0, 1.0 if defs[i][3] else 0.42) if defs[i][2]
-			else Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b,
-				1.0 if defs[i][3] else 0.42))
-		x2 += (btn_w + 10) * scale
-
+			1.0 if defs[i][4] else 0.72)
+		var fg := _btn_fg(variant, defs[i][4])
+		var icon_x := r.position.x + 32.0 * scale
+		_btn_icon(defs[i][0], Vector2(icon_x, pos.y),
+			27.0 * scale, fg)
+		_text(r.position.x + bw - 40.0 * scale, pos.y,
+			defs[i][1], 21.0 * scale, fg)
+		x2 += bw + 12 * scale
 
 func _draw_first_mark() -> void:
-	# 首出徽章宽98 position(w-64,78)，箭头圆30 + 首出17 + 名字11
+	# 首出徽章宽98 position(w-64,92)，下移避开右上按钮小字，光圈收小
 	# 入场（FirstMarkView）：2.48s 起右侧滑入 + 弹跳缩放 + 轻旋回正，
 	# spring(response 0.48, damping 0.55) 近似 easeOutBack；之后呼吸光晕
-	var center := Vector2(wp - safe_m - 64, 78)
+	var center := Vector2(wp - safe_m - 64, 92)
 	var enter := 1.0
 	if phase == "dealing":
 		enter = clampf((deal_t - DEAL_FIRST_MARK) / 0.48, 0.0, 1.0)
@@ -4082,12 +4422,14 @@ func _draw_first_mark() -> void:
 	cv.draw_set_transform((center + Vector2(offset_x, 0)) * s, rot,
 		Vector2(scale, scale))
 	var r := Rect2(-49, -23, 98, 46)
-	_rrect(r.grow(5), Color(GOLD.r, GOLD.g, GOLD.b,
-		(0.16 + 0.14 * pulse) * alpha), Color(0, 0, 0, 0), 0, 18)
-	_grad_rect(r, _a(NAVY_LIGHT, alpha), _a(NAVY_DEEP, alpha), 16)
-	_rrect(r, Color(0, 0, 0, 0), _a(GOLD, alpha), 1.8, 16)
+	var accent := GOLD
+	if set_btn_style == "esport":
+		accent = Color(0.20, 0.85, 1.0)
+	_rrect(r.grow(3), Color(accent.r, accent.g, accent.b,
+		(0.10 + 0.08 * pulse) * alpha), Color(0, 0, 0, 0), 0, 18)
+	_info_panel(r, alpha)
 	var ac := Vector2(-49 + 10 + 15, 0)
-	cv.draw_circle(ac * s, 15 * s, _a(GOLD, alpha))
+	cv.draw_circle(ac * s, 15 * s, _a(accent, alpha))
 	cv.draw_arc(ac * s, 15 * s, 0, TAU, 40,
 		Color(1.0, 0.95, 0.75, alpha), 1.4 * s, true)
 	# 箭头指向座位：右家向下、对家左上、左家向左、自己左下
@@ -4101,15 +4443,15 @@ func _draw_first_mark() -> void:
 	cv.draw_colored_polygon(PackedVector2Array([
 		(tip + d * 4) * s, (tip + perp * 4.5) * s, (tip - perp * 4.5) * s]),
 		Color(0.35, 0.20, 0.0, alpha))
-	_text_left(-49 + 47, -8, "首 出", 17, _a(GOLD_LIGHT, alpha))
+	_text_left(-49 + 47, -8, "首 出", 17, _a(_btn_fg("normal"), alpha))
 	_text_left(-49 + 47, 10, names[first_mark_seat], 11,
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.92 * alpha))
+		_a(_btn_fg("normal"), 0.92 * alpha))
 	for i in 7:
 		var pts := [Vector2(-52, -22), Vector2(-30, -30), Vector2(6, -32),
 			Vector2(40, -26), Vector2(54, -4), Vector2(34, 26), Vector2(-44, 24)]
 		var a := (0.3 + 0.7 * absf(sin(time * 4.2 + i * 0.9))) * alpha
 		_text(pts[i].x, pts[i].y, "★", 9,
-			Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, a))
+			Color(accent.r, accent.g, accent.b, a))
 	cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -4411,7 +4753,7 @@ func _draw_announce() -> void:
 	cv.draw_set_transform(center * s * (1.0 - sc) + Vector2(0, (1.0 - e) * 28 * s),
 		0.0, Vector2(sc, sc))
 	var pw := minf(660.0, wp - 56)
-	var ph := minf(300.0, _safe_h() - 32)
+	var ph := minf(344.0, _safe_h() - 32)
 	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 	_shadow(panel, Color(0, 0, 0, 0.65), 26, 12)
 	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 26)
@@ -4458,9 +4800,18 @@ func _draw_announce() -> void:
 	cv.draw_arc(P(panel.position.x + 51, iy), 21 * s, 0, TAU, 40,
 		Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
 	cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy + 8) * s),
-		"📶", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
-	_text_left(panel.position.x + 86, iy, "局域网联机上线，同 WiFi 建房与好友同桌", 16.5, CREAM)
+		"🎨", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
+	_text_left(panel.position.x + 86, iy, "加入了2套局内按钮风格", 16.5, CREAM)
 	_text(panel.position.x + pw - 40, iy, "◆", 8, GOLD)
+	var iy2 := iy + 46
+	cv.draw_circle(P(panel.position.x + 51, iy2), 21 * s,
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.20))
+	cv.draw_arc(P(panel.position.x + 51, iy2), 21 * s, 0, TAU, 40,
+		Color(GOLD.r, GOLD.g, GOLD.b, 0.65), 1.2 * s, true)
+	cv.draw_string(emoji_font, Vector2((panel.position.x + 40) * s, (iy2 + 8) * s),
+		"🛠️", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)), Color.WHITE)
+	_text_left(panel.position.x + 86, iy2, "本次更新修复了一些已知bug", 16.5, CREAM)
+	_text(panel.position.x + pw - 40, iy2, "◆", 8, GOLD)
 	_text(panel.get_center().x, panel.position.y + ph - 92,
 		"祝打牌愉快，头游常伴！", 15, GOLD_LIGHT)
 	_text(panel.get_center().x, panel.position.y + ph - 72,
@@ -4653,6 +5004,52 @@ func _draw_settings() -> void:
 				if r.get_center().y > view_top and r.get_center().y < view_bot:
 					_add_btn(d[0], r)
 		cy += 62
+	# 按钮风格切换：国风金玉 / 现代电竞，两段式选择，持久保存
+	var br2 := Rect2(ix, cy, iw, 52)
+	if br2.position.y + 52 > view_top and br2.position.y < view_bot:
+		_glass_row(_clip_y(br2, view_top, view_bot), 26)
+		_settings_icon(Vector2(ix + 30, cy + 26), "sparkle")
+		_text_left(ix + 56, cy + 19, "按钮风格", 16, CREAM)
+		_text_left(ix + 56, cy + 38, "对局按钮 · 首出 · 信息框", 11,
+			Color(CREAM.r, CREAM.g, CREAM.b, 0.6))
+		var seg_w := 118.0
+		var seg_x := ix + iw - 14 - seg_w * 2 - 8
+		for i in 2:
+			var sid: String = ["guofeng", "esport"][i]
+			var sr2 := Rect2(seg_x + i * (seg_w + 8), cy + 9, seg_w, 34)
+			var sel2 := set_btn_style == sid
+			# 选项小样跟随各自风格，一眼区分：
+			# 国风金玉=玉石绿底+金边金字；现代电竞=深色斜切+霓虹青光边青字
+			if sid == "guofeng":
+				_grad_rect(sr2, Color(0.07, 0.38, 0.28, 1.0 if sel2 else 0.55),
+					Color(0.02, 0.20, 0.15, 1.0 if sel2 else 0.55), 10)
+				_rrect(sr2, Color(0, 0, 0, 0),
+					GOLD if sel2 else Color(GOLD.r, GOLD.g, GOLD.b, 0.45),
+					2.0 if sel2 else 1.2, 10)
+				_text(sr2.get_center().x, sr2.get_center().y, "国风金玉", 14,
+					GOLD_LIGHT if sel2
+					else Color(GOLD_LIGHT.r, GOLD_LIGHT.g, GOLD_LIGHT.b, 0.75))
+			else:
+				var neon := Color(0.20, 0.85, 1.0)
+				# 霓虹外发光（选中更亮，未选也保留青光边与国风区分）
+				for grow in [5.0, 2.5]:
+					cv.draw_colored_polygon(_cut_poly(sr2.grow(grow), 10 + grow),
+						Color(neon.r, neon.g, neon.b,
+							(0.20 if sel2 else 0.08) if grow > 2.5
+							else (0.38 if sel2 else 0.16)))
+				cv.draw_colored_polygon(_cut_poly(sr2, 10),
+					Color(neon.r, neon.g, neon.b, 1.0 if sel2 else 0.75))
+				cv.draw_colored_polygon(_cut_poly(sr2.grow(-1.8), 8.2),
+					Color(0.05, 0.07, 0.16, 1.0 if sel2 else 0.82))
+				# 右下斜切 accent 短线，与对局电竞按钮一致
+				var se := sr2.position + sr2.size
+				cv.draw_line(P(se.x - 20, se.y - 1.8), P(se.x - 1.8, se.y - 8),
+					Color(0.72, 0.30, 1.0, 1.0 if sel2 else 0.7), 2.2 * s, true)
+				_text(sr2.get_center().x, sr2.get_center().y, "现代电竞", 14,
+					Color(0.75, 0.95, 1.0, 1.0 if sel2 else 0.8))
+			if sr2.get_center().y > view_top and sr2.get_center().y < view_bot:
+				_add_btn("set_btn_" + sid, sr2)
+	cy += 62
 	var sr := Rect2(ix, cy, iw, 52)
 	if sr.position.y + 52 > view_top and sr.position.y < view_bot:
 		_glass_row(_clip_y(sr, view_top, view_bot), 26)
@@ -4979,7 +5376,7 @@ func _draw_licenses() -> void:
 func _draw_changelog() -> void:
 	cv.draw_rect(R(0, 0, wp, hp), Color(0, 0, 0, 0.62))
 	var pw := minf(680.0, wp - 56)
-	var ph := minf(340.0, _safe_h() - 32)
+	var ph := minf(458.0, _safe_h() - 32)
 	var panel := Rect2((wp - pw) / 2, (_safe_h() - ph) / 2, pw, ph)
 	_grad_rect(panel, NAVY_LIGHT, NAVY_DEEP, 26)
 	_rrect(panel, Color(0, 0, 0, 0), GOLD, 2.4, 26)
@@ -5003,8 +5400,9 @@ func _draw_changelog() -> void:
 	# 版本条目（Hayden 定稿，每版一句）：金胶囊版本标题 + 条目，
 	# 排版照 iOS 日志页 versionSection/itemRow；新版在上、旧版保留在下
 	var sections := [
-		["V1.1", true, "📶", "局域网联机上线，同 WiFi 建房与好友同桌"],
-		["V1.0", false, "🎉", "一起来掼蛋 V1.0 首发"],
+		["V1.1.1", true, [["🎨", "加入了2套局内按钮风格"], ["🛠️", "本次更新修复了一些已知bug"]]],
+		["V1.1", false, [["📶", "局域网联机上线，同 WiFi 建房与好友同桌"]]],
+		["V1.0", false, [["🎉", "一起来掼蛋 V1.0 首发"]]],
 	]
 	var sec_y := hy + 52
 	for sec in sections:
@@ -5023,12 +5421,17 @@ func _draw_changelog() -> void:
 			Color(GOLD.r, GOLD.g, GOLD.b, 0.55), 1.2 * s, true)
 		# 表情单独放大绘制（彩色位图字形同字号偏小），文案一字不改
 		var item_y := sec_y + 38
-		cv.draw_string(emoji_font,
-			Vector2((panel.position.x + 30) * s, (item_y + 7) * s),
-			sec[2], HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)),
-			Color.WHITE)
-		_text_left(panel.position.x + 30 + 27, item_y, sec[3], 16, CREAM)
-		sec_y += 84
+		for item in sec[2]:
+			if item[0] != "":
+				cv.draw_string(emoji_font,
+					Vector2((panel.position.x + 30) * s, (item_y + 7) * s),
+					item[0], HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(21 * s)),
+					Color.WHITE)
+			else:
+				_text(panel.position.x + 30 + 10, item_y, "◆", 11, GOLD_LIGHT)
+			_text_left(panel.position.x + 30 + 27, item_y, item[1], 16, CREAM)
+			item_y += 34
+		sec_y = item_y + 12
 	var btn_w := 58 * 2 + _text_w("关闭", 18)
 	var br := Rect2((wp - btn_w) / 2, panel.position.y + ph - 18 - 46, btn_w, 46)
 	_navy_gold_btn(br, true)
@@ -5056,7 +5459,7 @@ func _draw_apptip() -> void:
 	cv.draw_string(emoji_font,
 		Vector2((panel.get_center().x - tw / 2 - 34) * s,
 			(panel.position.y + 46 + 9) * s),
-		"📶", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(24 * s)), Color.WHITE)
+		"🎨", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(24 * s)), Color.WHITE)
 	_text(panel.get_center().x + 14, panel.position.y + 46, title, 24, GOLD_LIGHT)
 	var lines := [
 		"网页版受浏览器限制，不能连接局域网。",

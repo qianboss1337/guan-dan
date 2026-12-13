@@ -1,5 +1,5 @@
 ; Engine configuration file.
-; 一起来掼蛋 V1.1 —— 一份代码导出 Web / Android / iOS
+; 一起来掼蛋 V1.1.1 —— 一份代码导出 Web / Android / iOS
 ; It's best edited using the editor UI and not directly.
 
 config_version=5
@@ -7,7 +7,7 @@ config_version=5
 [application]
 
 config/name="一起来掼蛋"
-config/description="一起来掼蛋 V1.1：单机完整可玩，局域网联机上线。"
+config/description="一起来掼蛋 V1.1.1：单机完整可玩，局域网联机上线，加入了2套局内按钮风格。"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
 run/max_fps=120
