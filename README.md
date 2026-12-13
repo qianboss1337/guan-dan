@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/icon.png" width="128" alt="一起来掼蛋图标">
+  <img src="icon.svg" width="160" alt="一起来掼蛋图标">
 </p>
 
 <h1 align="center">一起来掼蛋</h1>
@@ -59,6 +59,9 @@
 - 托管后 AI 代打，随时可恢复自己打。
 
 ## 更新日志
+
+### V1.1.4
+- 🧭 彻底修复屏幕双翻
 
 ### V1.1.3
 - 🧭 修复APP启动方向
