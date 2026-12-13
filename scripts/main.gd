@@ -69,6 +69,10 @@ var particles: Array = [] # 金色粒子（漂浮牌拖动/特效）
 var rng := RandomNumberGenerator.new()
 var fps_value := 60
 var fps_smooth := 60.0
+var batt_percent := -1 # -1 未知（只画电池外框，照 iOS 模拟器行为）
+var batt_charging := false
+var net_online := true
+var status_poll_t := 0.0
 var safe_m := 0.0 # 安全区左右对称边距 pt
 var seen_version := ""
 var announce_show := false
@@ -205,6 +209,7 @@ var shot_freeze := false # 截图模式冻结发牌时钟，截中途时刻
 
 func _ready() -> void:
 	rng.randomize()
+	_init_status()
 	_load_settings()
 	font = load("res://assets/font.ttf")
 	# 思源黑体子集无表情字形，🎉 用 Noto Color Emoji 单字形子集做 fallback，
@@ -218,8 +223,12 @@ func _ready() -> void:
 		"self": load("res://assets/avatar_self.png"),
 		"male1": load("res://assets/avatar_male1.png"),
 		"male2": load("res://assets/avatar_male2.png"),
+		"male3": load("res://assets/avatar_male3.png"),
+		"male4": load("res://assets/avatar_male4.png"),
 		"female1": load("res://assets/avatar_female1.png"),
 		"female2": load("res://assets/avatar_female2.png"),
+		"female3": load("res://assets/avatar_female3.png"),
+		"female4": load("res://assets/avatar_female4.png"),
 	}
 	tex_avatars = [tex_avatar_options["self"], tex_avatar_options["male1"],
 		tex_avatar_options["male2"], tex_avatar_options["female1"]]
@@ -1080,15 +1089,22 @@ func _randomize_ai() -> void:
 		if choices.is_empty():
 			choices = pool
 		names[seat] = choices[rng.randi_range(0, choices.size() - 1)]
-	var males := ["male1", "male2"]
-	if rng.randf() < 0.5:
-		males.reverse()
-	var female := "female1" if rng.randf() < 0.5 else "female2"
+	# 头像池男4女4：每局开局随机抽，男座位两张互不重复；
+	# 快速一局每局重抽（_start_game），完整对局整场不变（局间不调用本函数）
+	var male_pool := ["male1", "male2", "male3", "male4"]
+	var males: Array = []
+	for i in 2:
+		var pick := rng.randi_range(0, male_pool.size() - 1)
+		males.append(male_pool[pick])
+		male_pool.remove_at(pick)
+	var female: String = ["female1", "female2", "female3", "female4"][
+		rng.randi_range(0, 3)]
 	tex_avatars = [tex_avatar_options["self"], tex_avatar_options[males[0]],
 		tex_avatar_options[males[1]], tex_avatar_options[female]]
 	if sound:
-		sound.set_voice_speakers([0, 1 if males[0] == "male1" else 2,
-			1 if males[1] == "male1" else 2, 3])
+		# 男声只有两组、女声一组：按座位固定分配，保证两男座位声音不同、
+		# 性别与头像/名字匹配（座位1/2男名池、座位3女名池）
+		sound.set_voice_speakers([0, 1, 2, 3])
 
 
 func _start_game(m: String) -> void:
@@ -2453,6 +2469,10 @@ func _settings_panel() -> Rect2:
 
 func _process(delta: float) -> void:
 	time += delta
+	status_poll_t -= delta
+	if status_poll_t <= 0.0:
+		status_poll_t = 2.0
+		_poll_status()
 	fps_smooth = lerpf(fps_smooth, Engine.get_frames_per_second(),
 		minf(1.0, delta * 4.0))
 	fps_value = int(round(fps_smooth))
@@ -2991,14 +3011,88 @@ func _draw_float_cards() -> void:
 		cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
+func _init_status() -> void:
+	# Web：navigator.getBattery() 异步读真实电量（Safari 不支持则保持未知，
+	# 只画电池外框不造假）；原生端 _poll_status 走 OS 电源接口
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var js: Object = Engine.get_singleton("JavaScriptBridge")
+		js.eval("window.__gd_batt={level:-1,charging:false};"
+			+ "if(navigator.getBattery){navigator.getBattery().then(function(b){"
+			+ "var u=function(){window.__gd_batt={level:Math.round(b.level*100),charging:b.charging};};"
+			+ "u();b.onlevelchange=u;b.onchargingchange=u;}).catch(function(){});}")
+	_poll_status()
+
+
+func _poll_status() -> void:
+	if OS.has_feature("web"):
+		if Engine.has_singleton("JavaScriptBridge"):
+			var js: Object = Engine.get_singleton("JavaScriptBridge")
+			var v: Variant = js.eval("(window.__gd_batt?window.__gd_batt.level:-1)"
+				+ "+','+(window.__gd_batt&&window.__gd_batt.charging?1:0)"
+				+ "+','+(navigator.onLine?1:0)")
+			var parts := str(v).split(",")
+			if parts.size() == 3:
+				batt_percent = clampi(int(parts[0]), -1, 100)
+				batt_charging = parts[1] == "1"
+				net_online = parts[2] == "1"
+	else:
+		# 原生端预留真实电量接口：Godot 4.4 无电源 API，
+		# iOS/Android 打包阶段接原生插件后在此填真实值，现保持未知不造假
+		var nb := _native_battery()
+		batt_percent = int(nb[0])
+		batt_charging = bool(nb[1])
+		net_online = true
+
+
+func _native_battery() -> Array:
+	# 返回 [电量百分比(-1未知), 是否充电]，原生插件接入点
+	return [-1, false]
+
+
 func _draw_status_bar() -> void:
-	# 左上胶囊只显示真实时间，不造假 WiFi/电量数据
+	# 左上状态栏照 iOS v2.1.8 StatusBarView：时间13粗 + WiFi图标/文字11.5
+	# + 电量百分比11.5/电池图标24x12，间距7，胶囊黑0.45金边0.35，
+	# 内边距横10竖4，位置 leading12 top6，首页牌桌都显示，帧率排右侧
 	var dt := Time.get_time_dict_from_system()
 	var time_txt := "%02d:%02d" % [dt["hour"], dt["minute"]]
-	var r := Rect2(safe_m + 12, 6, _text_w(time_txt, 13) + 20, 24)
+	var net_txt := "WiFi" if net_online else "无网络"
+	var batt_txt := ("%d%%" % batt_percent) if batt_percent >= 0 else ""
+	var cream := Color(CREAM.r, CREAM.g, CREAM.b, 0.95)
+	var w := 20.0 + _text_w(time_txt, 13) + 7 + 13 + 3 + _text_w(net_txt, 11.5) \
+		+ 7 + (0.0 if batt_txt == "" else _text_w(batt_txt, 11.5) + 3) + 24 + 1 + 2
+	var r := Rect2(safe_m + 12, 6, w, 24)
 	_rrect(r, Color(0, 0, 0, 0.45), Color(GOLD.r, GOLD.g, GOLD.b, 0.35), 1, 12)
-	_text(r.get_center().x, r.get_center().y, time_txt, 13,
-		Color(CREAM.r, CREAM.g, CREAM.b, 0.95))
+	var cy := r.get_center().y
+	var x := r.position.x + 10
+	_text_left(x, cy, time_txt, 13, cream)
+	x += _text_w(time_txt, 13) + 7
+	_icon("wifi", Vector2(x + 6.5, cy), 13, cream)
+	if not net_online:
+		cv.draw_line(P(x, cy + 5), P(x + 13, cy - 5), cream, 1.4 * s, true)
+	x += 13 + 3
+	_text_left(x, cy, net_txt, 11.5, cream)
+	x += _text_w(net_txt, 11.5) + 7
+	if batt_txt != "":
+		_text_left(x, cy, batt_txt, 11.5, cream)
+		x += _text_w(batt_txt, 11.5) + 3
+	# 电池图标照 iOS：外框24x12圆角3.5，填充宽20*电量高8左内边2，
+	# 低电量红、正常绿，充电叠白色闪电，正极小凸起2x5
+	var br := Rect2(x, cy - 6, 24, 12)
+	_rrect(br, Color(0, 0, 0, 0), Color(CREAM.r, CREAM.g, CREAM.b, 0.8), 1, 3.5)
+	if batt_percent > 0:
+		var low := batt_percent <= 20 and not batt_charging
+		_rrect(Rect2(x + 2, cy - 4, 20.0 * batt_percent / 100.0, 8),
+			Color.RED if low else Color(0.35, 0.85, 0.45),
+			Color(0, 0, 0, 0), 0, 2)
+	if batt_charging:
+		var bc := Vector2(x + 12, cy)
+		cv.draw_colored_polygon(PackedVector2Array([
+			P(bc.x + 1.5, bc.y - 4.5), P(bc.x - 2.5, bc.y + 0.5),
+			P(bc.x - 0.2, bc.y + 0.5), P(bc.x - 1.5, bc.y + 4.5),
+			P(bc.x + 2.5, bc.y - 0.5), P(bc.x + 0.2, bc.y - 0.5)]),
+			Color.WHITE)
+	_rrect(Rect2(x + 25, cy - 2.5, 2, 5),
+		Color(CREAM.r, CREAM.g, CREAM.b, 0.8), Color(0, 0, 0, 0), 0, 1)
 	if set_fps:
 		var ft := str(fps_value) + " FPS"
 		var fr := Rect2(r.position.x + r.size.x + 8, 6, _text_w(ft, 12) + 16, 22)
